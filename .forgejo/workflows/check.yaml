@@ -19,15 +19,21 @@ jobs:
   plan:
     name: Plan Scope & Tree Reuse
     runs-on: ci-kata
+    container:
+      image: afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/rust-ci:main-2317@sha256:f97672a8ed161533145c21737b05c971c97c08304adccd0146c750f3b2b503da
     outputs:
       tree_sha: ${{ steps.verified_tree.outputs.tree_sha }}
       skip_check: ${{ steps.verified_tree.outputs.skip_check }}
+      rust_changed: ${{ steps.scope.outputs.rust_changed }}
     steps:
       - name: Checkout repository
         uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/git-checkout@v1
         with:
           token: ${{ github.token }}
           fetch_depth: "50"
+
+      - name: Check public repository hygiene
+        run: bash scripts/check-public-hygiene.sh
 
       - name: Plan verified-tree reuse
         id: verified_tree
@@ -36,16 +42,89 @@ jobs:
           token: ${{ github.token }}
           ci_cache_url: ${{ env.CI_CACHE_URL }}
 
+      - name: Compute PR path scope
+        id: scope
+        env:
+          REPO_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          ci-kit scope --token "$REPO_TOKEN" \
+            --exclude 'rust_changed=^(docs/architecture\.md|docs/roadmap\.md|README\.md|AGENTS\.md|CLAUDE\.md|LICENSE|SECURITY\.md|\.forgejo/CODEOWNERS)'
+
   secrets:
     name: Secrets
     needs: [plan]
     if: needs.plan.outputs.skip_check != 'true'
     uses: ops/ci-kit/.forgejo/workflows/secrets.yaml@v1
 
+  rust-check:
+    name: Rust Check (Linux + PostgreSQL 18)
+    needs: [plan]
+    if: needs.plan.outputs.skip_check != 'true' && needs.plan.outputs.rust_changed == 'true'
+    runs-on: ci-kata-large
+    container:
+      image: afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/rust-ci:main-2317@sha256:f97672a8ed161533145c21737b05c971c97c08304adccd0146c750f3b2b503da
+    services:
+      postgres:
+        image: docker.io/library/postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: cadastrum-test-password
+          POSTGRES_DB: postgres
+          SANDBOX_SERVICE_SH: exec docker-entrypoint.sh postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+        ports:
+          - 5432:5432
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      CARGO_HOME: /tmp/cargo
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+      RUSTC_WRAPPER: /opt/rust-ci/bin/sccache
+      SCCACHE_WEBDAV_ENDPOINT: http://ci-cache.forgejo-ci.svc.cluster.local:8080/cadastrum/sccache
+      SCCACHE_WEBDAV_DISABLE_CREATE_DIR: "true"
+      CADASTRUM_TEST_DATABASE_URL: postgres://postgres:cadastrum-test-password@postgres:5432/postgres
+    steps:
+      - name: Checkout repository
+        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/git-checkout@v1
+        with:
+          token: ${{ github.token }}
+
+      - name: Restore Cargo registry cache
+        id: cargo_cache
+        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/cargo-cache@v1
+        with:
+          mode: restore
+          ci_cache_url: ${{ env.CI_CACHE_URL }}
+          cargo_home: /tmp/cargo
+
+      - name: Run rustfmt, cargo-deny, clippy, and nextest
+        run: |
+          set -eu
+          for _ in $(seq 1 60); do
+            (echo > /dev/tcp/postgres/5432) 2>/dev/null && break
+            sleep 0.5
+          done
+          sccache --zero-stats || true
+          cargo fmt --all --check
+          cargo deny check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo-nextest nextest run --workspace --locked
+          sccache --show-stats || true
+
+      - name: Save Cargo registry cache
+        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/cargo-cache@v1
+        with:
+          mode: save
+          ci_cache_url: ${{ env.CI_CACHE_URL }}
+          cargo_home: /tmp/cargo
+          cache_hit: ${{ steps.cargo_cache.outputs.cache_hit }}
+
   check:
     name: Check
-    needs: [plan, secrets]
-    if: always() && needs.plan.result == 'success' && (needs.secrets.result == 'success' || needs.secrets.result == 'skipped')
+    needs: [plan, secrets, rust-check]
+    if: always() && needs.plan.result == 'success' && (needs.secrets.result == 'success' || needs.secrets.result == 'skipped') && (needs.rust-check.result == 'success' || needs.rust-check.result == 'skipped')
     runs-on: ci-kata
     steps:
       - name: Record verified tree hint

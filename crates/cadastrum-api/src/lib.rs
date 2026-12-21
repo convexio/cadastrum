@@ -1,0 +1,785 @@
+//! HTTP/HTTPS API server for Cadastrum.
+
+pub mod auth;
+pub mod mcp;
+pub mod metrics;
+pub mod openapi;
+pub mod tls;
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use cadastrum_core::{BlastGuards, CadastrumConfig, Import, SourceKind, TopologyGraph};
+use cadastrum_enrich::{compile_bundle, write_atomic};
+use cadastrum_store::{EntityFilter, ImportOutcome, MergeOutcome, Store};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder as AutoBuilder;
+use jiff::Timestamp;
+use serde::Deserialize;
+use tower::Service;
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::trace::TraceLayer;
+use utoipa::OpenApi;
+
+use crate::auth::{AuthState, Scope};
+use crate::mcp::{JsonRpcRequest, handle_mcp};
+use crate::metrics::{Metrics, SourceOutcomeLabels};
+use crate::openapi::{
+    ActiveSnapshotDto, AliasDto, ApiDoc, BlastRadiusDto, ChangeDto, DriftDto, EdgeDto, EntityDetailResponse, EntityDto, EntityListResponse, HealthResponse,
+    HostExportDto, ImportSummaryDto, IngestResponse, ProbableCauseDto, ProbableCausesRequest, ProblemDetails, ProvenanceRecordDto, QualityIssueDto, ServiceDto,
+    TargetDto,
+};
+use crate::tls::ReloadableTls;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<CadastrumConfig>,
+    pub store: Store,
+    pub auth: AuthState,
+    pub metrics: Arc<Metrics>,
+}
+
+pub fn router(state: AppState) -> Router {
+    let mut r = Router::new()
+        .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
+        .route("/metrics", get(get_metrics))
+        .route("/api/v1/openapi.json", get(get_openapi_json))
+        .route("/api/v1/snapshots/active", get(get_active_snapshot))
+        .route("/api/v1/snapshots/active/hosts", get(export_hosts))
+        .route("/api/v1/snapshots/active/excubio", get(export_excubio_snapshot))
+        .route("/api/v1/entities", get(list_entities))
+        .route("/api/v1/entities/{*id}", get(get_entity_or_blast_radius))
+        .route("/api/v1/topology/probable-causes", post(post_probable_causes))
+        .route("/api/v1/services", get(list_services))
+        .route("/api/v1/targets/{name}", get(get_targets))
+        .route("/api/v1/enrichment/{name}", get(get_enrichment_bundle))
+        .route("/api/v1/drifts", get(list_drifts))
+        .route("/api/v1/quality", get(list_quality))
+        .route("/api/v1/changes", get(list_changes))
+        .route("/api/v1/imports", get(list_imports))
+        .route("/api/v1/ingest/{source}", post(ingest_source))
+        .route("/api/v1/admin/reconcile", post(admin_reconcile))
+        .route("/api/v1/admin/prune", post(admin_prune));
+
+    if state.config.server.enable_mcp {
+        r = r.route("/mcp", post(post_mcp));
+    }
+
+    r.layer(RequestBodyLimitLayer::new(64 * 1024 * 1024)).layer(TraceLayer::new_for_http()).with_state(state)
+}
+
+/// Serves the Cadastrum HTTP or PQC-TLS HTTPS server until shutdown.
+pub async fn serve(state: AppState) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let addr: SocketAddr = state.config.server.listen.parse()?;
+    let app = router(state.clone());
+
+    if let Some(tls_cfg) = &state.config.server.tls {
+        let reloadable = ReloadableTls::load(tls_cfg.clone())?;
+        reloadable.spawn_reloader(Arc::clone(&state.metrics));
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        tracing::info!(%addr, "cadastrum HTTPS server listening (PQC X25519MLKEM768 preferred)");
+        loop {
+            let (stream, _) = listener.accept().await?;
+            let acceptor = reloadable.current();
+            let app = app.clone();
+            tokio::spawn(async move {
+                let Ok(tls_stream) = acceptor.accept(stream).await else { return };
+                let io = TokioIo::new(tls_stream);
+                let svc = hyper::service::service_fn(move |req| {
+                    let mut app = app.clone();
+                    async move { app.call(req).await }
+                });
+                let _ = AutoBuilder::new(TokioExecutor::new()).serve_connection(io, svc).await;
+            });
+        }
+    } else {
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        tracing::info!(%addr, "cadastrum HTTP server listening");
+        axum::serve(listener, app).await?;
+        Ok(())
+    }
+}
+
+fn problem(status: StatusCode, title: &str, detail: impl Into<String>) -> Response {
+    (status, Json(ProblemDetails { title: title.to_owned(), status: status.as_u16(), detail: detail.into() })).into_response()
+}
+
+fn require_scope(state: &AppState, headers: &HeaderMap, scope: Scope) -> Result<(), Response> {
+    if state.auth.authorize(headers, scope) {
+        Ok(())
+    } else {
+        Err(problem(StatusCode::UNAUTHORIZED, "Unauthorized", "missing or invalid bearer token for requested scope"))
+    }
+}
+
+#[utoipa::path(get, path = "/healthz", responses((status = 200, body = HealthResponse)))]
+pub async fn healthz() -> Json<HealthResponse> {
+    Json(HealthResponse { status: "ok".into(), version: env!("CARGO_PKG_VERSION").into() })
+}
+
+#[utoipa::path(get, path = "/readyz", responses((status = 200, body = HealthResponse), (status = 503, body = ProblemDetails)))]
+pub async fn readyz(State(state): State<AppState>) -> Response {
+    match state.store.ping().await {
+        Ok(_) => Json(HealthResponse { status: "ready".into(), version: env!("CARGO_PKG_VERSION").into() }).into_response(),
+        Err(e) => problem(StatusCode::SERVICE_UNAVAILABLE, "Not Ready", e.to_string()),
+    }
+}
+
+async fn get_metrics(State(state): State<AppState>) -> impl IntoResponse {
+    (StatusCode::OK, [(header::CONTENT_TYPE, "application/openmetrics-text; version=1.0.0; charset=utf-8")], state.metrics.render())
+}
+
+async fn get_openapi_json() -> impl IntoResponse {
+    Json(ApiDoc::openapi())
+}
+
+#[utoipa::path(get, path = "/api/v1/snapshots/active", responses((status = 200, body = ActiveSnapshotDto), (status = 404, body = ProblemDetails)))]
+pub async fn get_active_snapshot(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    match state.store.active_snapshot_meta().await {
+        Ok(Some(meta)) => Json(ActiveSnapshotDto {
+            id: meta.id.to_string(),
+            number: meta.number,
+            activated_at: meta.activated_at,
+            counts: meta.counts,
+            changes: meta.changes,
+            report: meta.report,
+        })
+        .into_response(),
+        Ok(None) => problem(StatusCode::NOT_FOUND, "No Active Snapshot", "no catalog snapshot has been activated yet"),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HostsQuery {
+    pub class: Option<String>,
+}
+
+#[utoipa::path(get, path = "/api/v1/snapshots/active/hosts", responses((status = 200, body = Vec<HostExportDto>)))]
+pub async fn export_hosts(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<HostsQuery>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    let classes: Vec<String> = q.class.as_deref().map(|s| s.split(',').map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect()).unwrap_or_default();
+    match state.store.export_hosts(&classes).await {
+        Ok(rows) => {
+            let out: Vec<HostExportDto> = rows
+                .into_iter()
+                .map(|r| HostExportDto {
+                    key: r.key,
+                    entity_id: r.entity_id,
+                    name: r.name,
+                    fqdn: r.fqdn,
+                    ip: r.ip,
+                    class: r.class,
+                    owner_group: r.owner_group,
+                    org_path: r.org_path,
+                    labels: r.labels,
+                })
+                .collect();
+            Json(out).into_response()
+        }
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+#[utoipa::path(get, path = "/api/v1/snapshots/active/excubio", responses((status = 200, body = serde_json::Value), (status = 404, body = ProblemDetails)))]
+pub async fn export_excubio_snapshot(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    match state.store.load_active_snapshot().await {
+        Ok(Some((meta, snap))) => Json(serde_json::json!({
+            "snapshot": meta,
+            "rows": snap.rows,
+            "records": snap.records,
+            "report": snap.report,
+        }))
+        .into_response(),
+        Ok(None) => problem(StatusCode::NOT_FOUND, "No Active Snapshot", "no catalog snapshot has been activated yet"),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EntitiesQuery {
+    pub q: Option<String>,
+    pub class: Option<String>,
+    pub owner_group: Option<String>,
+    pub org_prefix: Option<String>,
+    pub state: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[utoipa::path(get, path = "/api/v1/entities", responses((status = 200, body = EntityListResponse)))]
+pub async fn list_entities(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<EntitiesQuery>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    let filter = EntityFilter {
+        q: q.q,
+        class: q.class,
+        owner_group: q.owner_group,
+        org_prefix: q.org_prefix,
+        state: q.state,
+        limit: q.limit.unwrap_or(50),
+        offset: q.offset.unwrap_or(0),
+    };
+    match state.store.list_entities(&filter).await {
+        Ok((items, total)) => Json(EntityListResponse {
+            total,
+            items: items
+                .into_iter()
+                .map(|e| EntityDto {
+                    id: e.id,
+                    name: e.name,
+                    class: e.class,
+                    source_type: e.source_type,
+                    subtype: e.subtype,
+                    state: e.state,
+                    owner_group: e.owner_group,
+                    owner_group_source: e.owner_group_source,
+                    org_path: e.org_path,
+                    attrs: e.attrs,
+                    provenance: e.provenance,
+                })
+                .collect(),
+        })
+        .into_response(),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DepthQuery {
+    pub max_depth: Option<usize>,
+}
+
+/// Entity IDs are source-qualified (`source/ref`), so we dispatch `/api/v1/entities/{*id}`
+/// and peel off the `/blast-radius` suffix when present.
+async fn get_entity_or_blast_radius(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(raw_id): AxumPath<String>,
+    Query(q): Query<DepthQuery>,
+) -> Response {
+    if let Some(eid) = raw_id.strip_suffix("/blast-radius") {
+        return get_entity_blast_radius(State(state), headers, AxumPath(eid.to_owned()), Query(q)).await;
+    }
+    get_entity(State(state), headers, AxumPath(raw_id)).await
+}
+
+#[utoipa::path(get, path = "/api/v1/entities/{id}", params(("id" = String, Path, description = "Canonical entity ID")), responses((status = 200, body = EntityDetailResponse), (status = 404, body = ProblemDetails)))]
+pub async fn get_entity(State(state): State<AppState>, headers: HeaderMap, AxumPath(id): AxumPath<String>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    match state.store.get_entity_detail(&id).await {
+        Ok(Some(d)) => Json(EntityDetailResponse {
+            entity: EntityDto {
+                id: d.entity.id,
+                name: d.entity.name,
+                class: d.entity.class,
+                source_type: d.entity.source_type,
+                subtype: d.entity.subtype,
+                state: d.entity.state,
+                owner_group: d.entity.owner_group,
+                owner_group_source: d.entity.owner_group_source,
+                org_path: d.entity.org_path,
+                attrs: d.entity.attrs,
+                provenance: d.entity.provenance,
+            },
+            aliases: d.aliases.into_iter().map(|(alias, kind)| AliasDto { alias, kind }).collect(),
+            records: d
+                .records
+                .into_iter()
+                .map(|r| ProvenanceRecordDto {
+                    source: r.source,
+                    source_ref: r.source_ref,
+                    entity_id: r.entity_id,
+                    desired_spec: r.desired_spec,
+                    actual_result: r.actual_result,
+                    observed_at: r.observed_at,
+                })
+                .collect(),
+            outbound_edges: d
+                .outbound_edges
+                .into_iter()
+                .map(|e| EdgeDto { from_id: e.from_id, to_id: e.to_id, kind: e.kind, source: e.source, attrs: e.attrs })
+                .collect(),
+            inbound_edges: d
+                .inbound_edges
+                .into_iter()
+                .map(|e| EdgeDto { from_id: e.from_id, to_id: e.to_id, kind: e.kind, source: e.source, attrs: e.attrs })
+                .collect(),
+            services: d.services,
+            drifts: d
+                .drifts
+                .into_iter()
+                .map(|x| DriftDto {
+                    entity_id: x.entity_id,
+                    source: x.source,
+                    source_ref: x.source_ref,
+                    field_path: x.field_path,
+                    desired: x.desired,
+                    actual: x.actual,
+                })
+                .collect(),
+        })
+        .into_response(),
+        Ok(None) => problem(StatusCode::NOT_FOUND, "Not Found", format!("entity '{id}' not found")),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+#[utoipa::path(get, path = "/api/v1/entities/{id}/blast-radius", params(("id" = String, Path, description = "Canonical entity ID")), responses((status = 200, body = BlastRadiusDto)))]
+pub async fn get_entity_blast_radius(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<DepthQuery>,
+) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    let depth = q.max_depth.unwrap_or(4).clamp(1, 10);
+    match state.store.load_active_snapshot().await {
+        Ok(Some((_, snap))) => {
+            let g = TopologyGraph::from_snapshot(&snap.rows);
+            let br = g.blast_radius(&id, depth);
+            Json(BlastRadiusDto {
+                root_entity_id: br.root_entity_id,
+                affected_entities: br.affected_entities,
+                affected_services: br.affected_services,
+                affected_org_paths: br.affected_org_paths,
+            })
+            .into_response()
+        }
+        Ok(None) => problem(StatusCode::NOT_FOUND, "No Active Snapshot", "no catalog snapshot has been activated yet"),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+#[utoipa::path(post, path = "/api/v1/topology/probable-causes", request_body = ProbableCausesRequest, responses((status = 200, body = Vec<ProbableCauseDto>)))]
+pub async fn post_probable_causes(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<ProbableCausesRequest>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    let depth = req.max_depth.unwrap_or(4).clamp(1, 10);
+    match state.store.load_active_snapshot().await {
+        Ok(Some((_, snap))) => {
+            let g = TopologyGraph::from_snapshot(&snap.rows);
+            let out: Vec<ProbableCauseDto> = g
+                .probable_root_causes(&req.entity_ids, depth)
+                .into_iter()
+                .map(|c| ProbableCauseDto { entity_id: c.entity_id, covered_entities: c.covered_entities, max_distance: c.max_distance })
+                .collect();
+            Json(out).into_response()
+        }
+        Ok(None) => problem(StatusCode::NOT_FOUND, "No Active Snapshot", "no catalog snapshot has been activated yet"),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PageQuery {
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[utoipa::path(get, path = "/api/v1/services", responses((status = 200, body = Vec<ServiceDto>)))]
+pub async fn list_services(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    match state.store.list_services(q.limit.unwrap_or(100), q.offset.unwrap_or(0)).await {
+        Ok(rows) => Json(
+            rows.into_iter()
+                .map(|(id, s)| ServiceDto {
+                    id,
+                    name: s.name,
+                    criticality: s.criticality,
+                    hours: s.hours,
+                    owner_group: s.owner_group,
+                    owner_group_source: s.owner_group_source,
+                    itsm_ref: s.itsm_ref,
+                    parent_id: s.parent_id,
+                    org_path: s.org_path,
+                    attrs: s.attrs,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+#[utoipa::path(get, path = "/api/v1/targets/{name}", params(("name" = String, Path, description = "Target view name")), responses((status = 200, body = Vec<TargetDto>), (status = 404, body = ProblemDetails)))]
+pub async fn get_targets(State(state): State<AppState>, headers: HeaderMap, AxumPath(name): AxumPath<String>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    let Some(view) = state.config.target_views.iter().find(|v| v.name == name) else {
+        return problem(StatusCode::NOT_FOUND, "Target View Not Found", format!("unknown target view '{name}'"));
+    };
+    match state.store.query_targets(view).await {
+        Ok(rows) => Json(
+            rows.into_iter().map(|t| TargetDto { key: t.key, address: t.address, name: t.name, entity_id: t.entity_id, attrs: t.attrs }).collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+#[utoipa::path(get, path = "/api/v1/enrichment/{name}", params(("name" = String, Path, description = "Enrichment bundle name")), responses((status = 200, description = "Compiled enrichment bundle"), (status = 304, description = "Not Modified"), (status = 404, body = ProblemDetails)))]
+pub async fn get_enrichment_bundle(State(state): State<AppState>, headers: HeaderMap, AxumPath(name): AxumPath<String>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    let Some(cfg) = state.config.enrichment.iter().find(|b| b.name == name) else {
+        return problem(StatusCode::NOT_FOUND, "Bundle Not Found", format!("unknown enrichment bundle '{name}'"));
+    };
+    let Ok(Some((meta, snap))) = state.store.load_active_snapshot().await else {
+        return problem(StatusCode::NOT_FOUND, "No Active Snapshot", "no catalog snapshot has been activated yet");
+    };
+    let now = Timestamp::now();
+    let expires = now + jiff::SignedDuration::from_secs(cfg.ttl_seconds as i64);
+    let bundle = match compile_bundle(cfg, meta.number, &snap, &now.to_string(), &expires.to_string()) {
+        Ok(b) => b,
+        Err(e) => return problem(StatusCode::PRECONDITION_FAILED, "Enrichment Gate Failed", e.to_string()),
+    };
+    let etag = format!("\"{}\"", bundle.sha256);
+    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
+        return StatusCode::NOT_MODIFIED.into_response();
+    }
+    let mut resp = (StatusCode::OK, bundle.bytes).into_response();
+    if let Ok(ct) = HeaderValue::from_str(&bundle.content_type) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
+    }
+    if let Ok(et) = HeaderValue::from_str(&etag) {
+        resp.headers_mut().insert(header::ETAG, et);
+    }
+    resp
+}
+
+#[utoipa::path(get, path = "/api/v1/drifts", responses((status = 200, body = Vec<DriftDto>)))]
+pub async fn list_drifts(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    match state.store.list_drifts(q.limit.unwrap_or(200)).await {
+        Ok(rows) => Json(
+            rows.into_iter()
+                .map(|x| DriftDto {
+                    entity_id: x.entity_id,
+                    source: x.source,
+                    source_ref: x.source_ref,
+                    field_path: x.field_path,
+                    desired: x.desired,
+                    actual: x.actual,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+#[utoipa::path(get, path = "/api/v1/quality", responses((status = 200, body = Vec<QualityIssueDto>)))]
+pub async fn list_quality(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    match state.store.list_quality_issues(q.limit.unwrap_or(200)).await {
+        Ok(rows) => Json(
+            rows.into_iter()
+                .map(|x| QualityIssueDto { source: x.source, kind: x.kind.as_str().to_owned(), entity_id: x.entity_id, detail: x.detail })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+#[utoipa::path(get, path = "/api/v1/changes", responses((status = 200, body = Vec<ChangeDto>)))]
+pub async fn list_changes(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    match state.store.list_changes(q.limit.unwrap_or(100)).await {
+        Ok(rows) => Json(
+            rows.into_iter()
+                .map(|c| ChangeDto {
+                    id: c.id,
+                    snapshot_number: c.snapshot_number,
+                    entity_id: c.entity_id,
+                    change_kind: c.change_kind,
+                    old_state: c.old_state,
+                    new_state: c.new_state,
+                    diff: c.diff,
+                    changed_at: c.changed_at,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+#[utoipa::path(get, path = "/api/v1/imports", responses((status = 200, body = Vec<ImportSummaryDto>)))]
+pub async fn list_imports(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    match state.store.list_imports(q.limit.unwrap_or(100)).await {
+        Ok(rows) => Json(
+            rows.into_iter()
+                .map(|i| ImportSummaryDto {
+                    id: i.id.to_string(),
+                    source: i.source,
+                    source_kind: i.source_kind,
+                    state: i.state,
+                    counts: i.counts,
+                    report: i.report,
+                    started_at: i.started_at,
+                    finished_at: i.finished_at,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+#[utoipa::path(post, path = "/api/v1/ingest/{source}", params(("source" = String, Path, description = "Configured push source name")), responses((status = 200, body = IngestResponse), (status = 422, body = ProblemDetails)))]
+pub async fn ingest_source(State(state): State<AppState>, headers: HeaderMap, AxumPath(source): AxumPath<String>, Json(import): Json<Import>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Ingest) {
+        return r;
+    }
+    let (kind, guards) = match state.config.sources.iter().find(|s| s.name == source) {
+        Some(cfg) => (cfg.kind.as_str(), cfg.guards.clone()),
+        None => (SourceKind::Push.as_str(), BlastGuards::default()),
+    };
+
+    let imp_res = match state.store.record_import(&source, kind, &import, &guards).await {
+        Ok(r) => r,
+        Err(e) => return problem(StatusCode::INTERNAL_SERVER_ERROR, "Ingest Error", e.to_string()),
+    };
+    let outcome_label = match &imp_res {
+        ImportOutcome::Accepted { .. } => "accepted",
+        ImportOutcome::Unchanged { .. } => "unchanged",
+        ImportOutcome::Rejected { .. } => "rejected",
+    };
+    state.metrics.imports_total.get_or_create(&SourceOutcomeLabels { source: source.clone(), outcome: outcome_label.into() }).inc();
+
+    if let ImportOutcome::Rejected { reason, .. } = &imp_res {
+        return problem(StatusCode::UNPROCESSABLE_ENTITY, "Import Rejected", reason.clone());
+    }
+
+    let merge_res = match reconcile_and_publish(&state).await {
+        Ok(m) => m,
+        Err(e) => return problem(StatusCode::INTERNAL_SERVER_ERROR, "Reconcile Error", e),
+    };
+
+    Json(IngestResponse { import: serde_json::to_value(&imp_res).unwrap_or_default(), merge: serde_json::to_value(&merge_res).unwrap_or_default() })
+        .into_response()
+}
+
+#[utoipa::path(post, path = "/api/v1/admin/reconcile", responses((status = 200, body = serde_json::Value)))]
+pub async fn admin_reconcile(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Admin) {
+        return r;
+    }
+    match reconcile_and_publish(&state).await {
+        Ok(m) => Json(serde_json::to_value(&m).unwrap_or_default()).into_response(),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Reconcile Error", e),
+    }
+}
+
+#[utoipa::path(post, path = "/api/v1/admin/prune", responses((status = 200, body = serde_json::Value)))]
+pub async fn admin_prune(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Admin) {
+        return r;
+    }
+    match state.store.prune_history(state.config.retention.change_log_days, state.config.retention.snapshots_to_keep).await {
+        Ok(deleted) => Json(serde_json::json!({ "deleted_changes": deleted })).into_response(),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Prune Error", e.to_string()),
+    }
+}
+
+async fn post_mcp(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<JsonRpcRequest>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    Json(handle_mcp(&state.store, req).await).into_response()
+}
+
+/// Runs reconciliation, updates Prometheus gauges, and writes configured local enrichment bundles.
+pub async fn reconcile_and_publish(state: &AppState) -> Result<MergeOutcome, String> {
+    let outcome = state.store.merge_and_activate(&state.config.model.reconcile, &state.config.model.guards).await.map_err(|e| e.to_string())?;
+
+    match &outcome {
+        MergeOutcome::Activated { number, entity_count, .. } => {
+            state.metrics.snapshots_activated_total.inc();
+            state.metrics.active_snapshot_number.set(*number);
+            state.metrics.active_entities.set(*entity_count as i64);
+            if let Ok(Some((_, snap))) = state.store.load_active_snapshot().await {
+                state.metrics.active_drifts.set(snap.rows.drifts.len() as i64);
+                state.metrics.active_quality_issues.set(snap.rows.quality_issues.len() as i64);
+                let now = Timestamp::now();
+                for bundle_cfg in &state.config.enrichment {
+                    if let Some(path) = &bundle_cfg.output_path {
+                        let exp = now + jiff::SignedDuration::from_secs(bundle_cfg.ttl_seconds as i64);
+                        match compile_bundle(bundle_cfg, *number, &snap, &now.to_string(), &exp.to_string()) {
+                            Ok(compiled) => {
+                                if let Err(err) = write_atomic(&compiled, Path::new(path)) {
+                                    tracing::warn!(bundle = %bundle_cfg.name, error = %err, "failed to write local enrichment bundle");
+                                }
+                            }
+                            Err(err) => {
+                                tracing::warn!(bundle = %bundle_cfg.name, error = %err, "skipped enrichment bundle publication");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        MergeOutcome::Rejected { .. } => {
+            state.metrics.snapshots_rejected_total.inc();
+        }
+        MergeOutcome::Unchanged { active_number } => {
+            state.metrics.active_snapshot_number.set(*active_number);
+        }
+    }
+    Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use cadastrum_core::{AliasRecord, AuthConfig, DatabaseConfig, EnrichmentBundleConfig, EnrichmentFormat, EntityRecord, SecretRef, TargetViewConfig};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn end_to_end_ingest_query_enrichment_mcp_and_auth() {
+        let db = cadastrum_store::TestDb::create().await;
+        let store = Store::connect(db.url(), 4).await.unwrap();
+        store.migrate().await.unwrap();
+
+        let cfg = CadastrumConfig {
+            server: Default::default(),
+            database: DatabaseConfig { url: SecretRef(db.url().to_owned()), max_connections: 4 },
+            auth: AuthConfig {
+                reader_tokens: vec![SecretRef("read-key".into())],
+                ingester_tokens: vec![SecretRef("push-key".into())],
+                admin_tokens: vec![SecretRef("admin-key".into())],
+                allow_anonymous_read: false,
+            },
+            model: Default::default(),
+            retention: Default::default(),
+            sources: vec![],
+            enrichment: vec![EnrichmentBundleConfig {
+                name: "hosts".into(),
+                format: EnrichmentFormat::Csv,
+                classes: vec![],
+                columns: vec!["entity_id".into(), "name".into(), "ip".into()],
+                ttl_seconds: 1800,
+                required_sources: vec![],
+                output_path: None,
+                oci_target: None,
+            }],
+            target_views: vec![TargetViewConfig {
+                name: "all-hosts".into(),
+                classes: vec!["host".into()],
+                where_attrs: Default::default(),
+                org_prefix: vec![],
+                address_kind: "ip".into(),
+            }],
+        };
+        let state = AppState { auth: AuthState::from_config(&cfg.auth).unwrap(), config: Arc::new(cfg), store, metrics: Arc::new(Metrics::new()) };
+        let app = router(state);
+
+        // Unauthorized read is rejected.
+        let r = app.clone().oneshot(Request::get("/api/v1/entities").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+        // Push an import via ingester token.
+        let mut imp = Import::default();
+        let mut e = EntityRecord::new("h1", "db01.example.internal");
+        e.class = Some("host".into());
+        imp.entities.push(e);
+        imp.aliases.push(AliasRecord { entity_id: "h1".into(), alias: "10.0.1.5".into(), kind: "ip".into() });
+
+        let req = Request::post("/api/v1/ingest/cmdb")
+            .header("authorization", "Bearer push-key")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&imp).unwrap()))
+            .unwrap();
+        let r = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+
+        // Query enrichment bundle + verify ETag 304.
+        let r = app
+            .clone()
+            .oneshot(Request::get("/api/v1/enrichment/hosts").header("authorization", "Bearer read-key").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let etag = r.headers().get(header::ETAG).unwrap().to_str().unwrap().to_owned();
+        let r304 = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/enrichment/hosts")
+                    .header("authorization", "Bearer read-key")
+                    .header(header::IF_NONE_MATCH, etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r304.status(), StatusCode::NOT_MODIFIED);
+
+        // Verify read-only MCP tool call.
+        let mcp_req = Request::post("/mcp")
+            .header("authorization", "Bearer read-key")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": { "name": "lookup_entity", "arguments": { "query": "db01" } }
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let r = app.clone().oneshot(mcp_req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn openapi_yaml_matches_committed_spec() {
+        let generated = crate::openapi::openapi_yaml();
+        let spec_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/openapi.yaml");
+        if std::env::var_os("CADASTRUM_UPDATE_OPENAPI").is_some() {
+            std::fs::write(&spec_path, &generated).unwrap();
+            return;
+        }
+        let committed =
+            std::fs::read_to_string(&spec_path).unwrap_or_else(|e| panic!("missing {}: {e} (run with CADASTRUM_UPDATE_OPENAPI=1)", spec_path.display()));
+        assert_eq!(committed, generated, "docs/openapi.yaml drifted from utoipa ApiDoc (regenerate with CADASTRUM_UPDATE_OPENAPI=1)");
+    }
+}
