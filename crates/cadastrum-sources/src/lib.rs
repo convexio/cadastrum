@@ -162,6 +162,7 @@ mod tests {
         conn.close().await.ok();
 
         let mut cfg = base_cfg("pg-cmdb", SourceKind::Sql, db.url().to_owned());
+        cfg.allowed_hosts = vec![url::Url::parse(db.url()).unwrap().host_str().unwrap().to_owned()];
         cfg.options.insert("entities_query".into(), serde_json::json!("SELECT * FROM mock_ci"));
         let out = fetch_source(&cfg, None).await.unwrap();
         assert_eq!(out.import.entities.len(), 1);
