@@ -1,0 +1,7 @@
+Cadastrum has been deployed.
+
+Service: {{ include "cadastrum.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}
+Health:  GET /healthz | GET /readyz
+Metrics: GET /metrics
+API:     GET /api/v1/snapshots/active
+OpenAPI: GET /api/v1/openapi.json

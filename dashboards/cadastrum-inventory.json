@@ -1,0 +1,81 @@
+{
+  "uid": "cadastrum-inventory",
+  "title": "Cadastrum — Operational Inventory (PostgreSQL catalog_v1)",
+  "schemaVersion": 40,
+  "version": 1,
+  "editable": true,
+  "refresh": "1m",
+  "tags": ["cadastrum", "inventory", "postgresql"],
+  "templating": {
+    "list": [
+      {
+        "name": "pg_datasource",
+        "type": "datasource",
+        "query": "grafana-postgresql-datasource",
+        "current": { "text": "Cadastrum PostgreSQL", "value": "Cadastrum PostgreSQL" }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Entities by Class & Owner Group",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "${pg_datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT class, COALESCE(owner_group, 'unassigned') AS owner_group, count(*) AS entities FROM catalog_v1.entities GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 100;",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Services by Criticality",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "${pg_datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT name, criticality, hours, owner_group, itsm_ref, array_to_string(org_path, ' / ') AS organization FROM catalog_v1.services ORDER BY criticality DESC NULLS LAST, name LIMIT 200;",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Active Desired-vs-Actual Configuration Drifts",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "${pg_datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT entity_id, source, field_path, desired_value::text AS desired, actual_value::text AS actual FROM catalog_v1.entity_drift ORDER BY entity_id, field_path LIMIT 200;",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Recent Catalog Changes",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "${pg_datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT changed_at, snapshot_number, change_kind, entity_id, old_state, new_state FROM catalog_v1.entity_changes ORDER BY changed_at DESC LIMIT 200;",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

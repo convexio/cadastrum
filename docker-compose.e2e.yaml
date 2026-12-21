@@ -1,0 +1,35 @@
+services:
+  postgres:
+    image: docker.io/library/postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: cadastrum-e2e-password
+      POSTGRES_DB: cadastrum
+    ports:
+      - "127.0.0.1:15432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d cadastrum"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  cadastrum:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CADASTRUM_DATABASE_URL: postgres://postgres:cadastrum-e2e-password@postgres:5432/cadastrum
+      CADASTRUM_READER_TOKEN: ${CADASTRUM_READER_TOKEN:-local-dev-reader}
+      CADASTRUM_INGESTER_TOKEN: ${CADASTRUM_INGESTER_TOKEN:-local-dev-ingester}
+      CADASTRUM_ADMIN_TOKEN: ${CADASTRUM_ADMIN_TOKEN:-local-dev-admin}
+    volumes:
+      - ./examples/cadastrum-e2e.toml:/etc/cadastrum/cadastrum.toml:ro
+      - enrichment-data:/var/lib/cadastrum/enrichment
+    ports:
+      - "127.0.0.1:18080:8080"
+
+volumes:
+  enrichment-data:

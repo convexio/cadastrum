@@ -1,0 +1,44 @@
+# Minimal self-contained configuration for docker-compose.e2e.yaml.
+
+[server]
+listen = "0.0.0.0:8080"
+enable_ui = true
+enable_mcp = true
+sync_poll_seconds = 60
+
+[database]
+url = "${CADASTRUM_DATABASE_URL}"
+max_connections = 8
+
+[auth]
+reader_tokens = ["${CADASTRUM_READER_TOKEN}"]
+ingester_tokens = ["${CADASTRUM_INGESTER_TOKEN}"]
+admin_tokens = ["${CADASTRUM_ADMIN_TOKEN}"]
+
+[model]
+precedence = ["cmdb", "infoblox", "aap"]
+
+[[enrichment]]
+name = "network-assets"
+format = "json_v1"
+key_kinds = ["ip", "fqdn", "host"]
+ttl_seconds = 3600
+output_path = "/var/lib/cadastrum/enrichment/network-assets.json"
+fields = ["name", "class", "owner_group", "org_path", "attr.environment"]
+
+[[enrichment]]
+name = "vector-hosts"
+format = "csv"
+key_kinds = ["ip", "fqdn"]
+ttl_seconds = 3600
+output_path = "/var/lib/cadastrum/enrichment/vector-hosts.csv"
+fields = ["name", "class", "owner_group", "attr.environment"]
+
+[[target_views]]
+name = "prod-hosts"
+classes = ["host"]
+address_kind = "fqdn"
+port = 9100
+include_attrs = ["environment"]
+[target_views.where_attrs]
+environment = "prod"

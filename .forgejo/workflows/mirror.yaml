@@ -1,0 +1,33 @@
+name: Mirror to GitHub
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  mirror:
+    name: Hygiene Gate & Push to GitHub
+    runs-on: ci-kata
+    if: vars.GITHUB_MIRROR_ENABLED == 'true'
+    steps:
+      - name: Checkout full history
+        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/git-checkout@v1
+        with:
+          token: ${{ github.token }}
+          fetch_depth: "0"
+
+      - name: Enforce Apache-2.0 public repository hygiene
+        run: bash scripts/check-public-hygiene.sh
+
+      - name: Push main and tags to github.com/convexio/cadastrum
+        env:
+          GITHUB_MIRROR_TOKEN: ${{ secrets.GITHUB_MIRROR_TOKEN }}
+        run: |
+          set -eu
+          test -n "$GITHUB_MIRROR_TOKEN"
+          git push "https://x-access-token:${GITHUB_MIRROR_TOKEN}@github.com/convexio/cadastrum.git" HEAD:refs/heads/main
+          git push --tags "https://x-access-token:${GITHUB_MIRROR_TOKEN}@github.com/convexio/cadastrum.git"

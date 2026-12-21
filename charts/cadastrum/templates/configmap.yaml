@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "cadastrum.fullname" . }}-config
+  labels:
+    {{- include "cadastrum.labels" . | nindent 4 }}
+data:
+  cadastrum.toml: |
+    {{- .Values.config | nindent 4 }}

@@ -4,6 +4,7 @@ use prometheus_client::encoding::text::encode;
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
+use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
@@ -15,6 +16,8 @@ pub struct SourceOutcomeLabels {
 pub struct Metrics {
     registry: Registry,
     pub imports_total: Family<SourceOutcomeLabels, Counter>,
+    pub source_sync_total: Family<SourceOutcomeLabels, Counter>,
+    pub source_sync_duration_seconds: Family<SourceOutcomeLabels, Histogram>,
     pub snapshots_activated_total: Counter,
     pub snapshots_rejected_total: Counter,
     pub active_snapshot_number: Gauge,
@@ -34,6 +37,9 @@ impl Metrics {
     pub fn new() -> Self {
         let mut registry = Registry::default();
         let imports_total = Family::<SourceOutcomeLabels, Counter>::default();
+        let source_sync_total = Family::<SourceOutcomeLabels, Counter>::default();
+        let source_sync_duration_seconds =
+            Family::<SourceOutcomeLabels, Histogram>::new_with_constructor(|| Histogram::new(exponential_buckets(0.05, 2.0, 12)));
         let snapshots_activated_total = Counter::default();
         let snapshots_rejected_total = Counter::default();
         let active_snapshot_number = Gauge::default();
@@ -43,6 +49,12 @@ impl Metrics {
         let tls_reloads_total = Counter::default();
 
         registry.register("cadastrum_imports", "Total source imports by outcome", imports_total.clone());
+        registry.register("cadastrum_source_sync", "Total scheduled or on-demand pull source syncs by outcome", source_sync_total.clone());
+        registry.register(
+            "cadastrum_source_sync_duration_seconds",
+            "Duration of pull source connector executions in seconds",
+            source_sync_duration_seconds.clone(),
+        );
         registry.register("cadastrum_snapshots_activated", "Total activated catalog snapshots", snapshots_activated_total.clone());
         registry.register("cadastrum_snapshots_rejected", "Total rejected catalog snapshots", snapshots_rejected_total.clone());
         registry.register("cadastrum_active_snapshot_number", "Active snapshot sequence number", active_snapshot_number.clone());
@@ -54,6 +66,8 @@ impl Metrics {
         Self {
             registry,
             imports_total,
+            source_sync_total,
+            source_sync_duration_seconds,
             snapshots_activated_total,
             snapshots_rejected_total,
             active_snapshot_number,

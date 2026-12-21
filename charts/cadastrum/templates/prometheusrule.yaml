@@ -1,0 +1,39 @@
+{{- if .Values.prometheusRule.enabled -}}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "cadastrum.fullname" . }}
+  labels:
+    {{- include "cadastrum.labels" . | nindent 4 }}
+    {{- with .Values.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: cadastrum.rules
+      rules:
+        - alert: CadastrumSnapshotRejected
+          expr: increase(cadastrum_snapshots_rejected_total[15m]) > 0
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Cadastrum rejected a catalog snapshot activation"
+            description: "One or more Cadastrum reconciliation runs were rejected by blast-radius guards or cycle detection; last-good snapshot remains active."
+        - alert: CadastrumSourceSyncErrors
+          expr: increase(cadastrum_source_sync_total{outcome="error"}[30m]) > 2
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Cadastrum source connector sync errors"
+            description: "Source {{ "{{ $labels.source }}" }} failed more than twice in the past 30 minutes."
+        - alert: CadastrumActiveDriftsHigh
+          expr: cadastrum_active_drifts > 0
+          for: 1h
+          labels:
+            severity: info
+          annotations:
+            summary: "Cadastrum active desired-vs-actual drifts present"
+            description: "{{ "{{ $value }}" }} configuration drift findings are present in the active catalog snapshot."
+{{- end }}

@@ -212,6 +212,7 @@ pub struct IngestResponse {
         crate::list_imports,
         crate::ingest_source,
         crate::admin_reconcile,
+        crate::admin_sync,
         crate::admin_prune,
     ),
     components(schemas(
@@ -235,6 +236,8 @@ pub struct IngestResponse {
         HostExportDto,
         TargetDto,
         IngestResponse,
+        crate::scheduler::SourceSyncResult,
+        crate::scheduler::SyncRunResponse,
     ))
 )]
 pub struct ApiDoc;
