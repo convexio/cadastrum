@@ -1,0 +1,22 @@
+[package]
+name = "cadastrum-web"
+description = "Embedded Svelte 5 web explorer static assets for Cadastrum."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum.workspace = true
+memory-serve.workspace = true
+
+[build-dependencies]
+memory-serve.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tower.workspace = true
+
+[lints]
+workspace = true

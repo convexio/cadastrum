@@ -74,7 +74,12 @@ pub fn router(state: AppState) -> Router {
         r = r.route("/mcp", post(post_mcp));
     }
 
-    r.layer(RequestBodyLimitLayer::new(64 * 1024 * 1024)).layer(TraceLayer::new_for_http()).with_state(state)
+    let enable_ui = state.config.server.enable_ui;
+    let mut app = r.layer(RequestBodyLimitLayer::new(64 * 1024 * 1024)).layer(TraceLayer::new_for_http()).with_state(state);
+    if enable_ui {
+        app = app.fallback_service(cadastrum_web::assets_router());
+    }
+    app
 }
 
 /// Serves the Cadastrum HTTP or PQC-TLS HTTPS server until shutdown.
@@ -225,7 +230,20 @@ pub struct EntitiesQuery {
     pub offset: Option<i64>,
 }
 
-#[utoipa::path(get, path = "/api/v1/entities", responses((status = 200, body = EntityListResponse)))]
+#[utoipa::path(
+    get,
+    path = "/api/v1/entities",
+    params(
+        ("q" = Option<String>, Query, description = "Search query"),
+        ("class" = Option<String>, Query, description = "Filter by canonical class"),
+        ("owner_group" = Option<String>, Query, description = "Filter by owner group"),
+        ("org_prefix" = Option<String>, Query, description = "Filter by org path prefix"),
+        ("state" = Option<String>, Query, description = "Filter by entity state"),
+        ("limit" = Option<i64>, Query, description = "Page limit"),
+        ("offset" = Option<i64>, Query, description = "Page offset"),
+    ),
+    responses((status = 200, body = EntityListResponse), (status = 500, body = ProblemDetails))
+)]
 pub async fn list_entities(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<EntitiesQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
         return r;
@@ -401,7 +419,12 @@ pub struct PageQuery {
     pub offset: Option<i64>,
 }
 
-#[utoipa::path(get, path = "/api/v1/services", responses((status = 200, body = Vec<ServiceDto>)))]
+#[utoipa::path(
+    get,
+    path = "/api/v1/services",
+    params(("limit" = Option<i64>, Query, description = "Page limit"), ("offset" = Option<i64>, Query, description = "Page offset")),
+    responses((status = 200, body = Vec<ServiceDto>), (status = 500, body = ProblemDetails))
+)]
 pub async fn list_services(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
         return r;
@@ -476,7 +499,12 @@ pub async fn get_enrichment_bundle(State(state): State<AppState>, headers: Heade
     resp
 }
 
-#[utoipa::path(get, path = "/api/v1/drifts", responses((status = 200, body = Vec<DriftDto>)))]
+#[utoipa::path(
+    get,
+    path = "/api/v1/drifts",
+    params(("limit" = Option<i64>, Query, description = "Max rows")),
+    responses((status = 200, body = Vec<DriftDto>), (status = 500, body = ProblemDetails))
+)]
 pub async fn list_drifts(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
         return r;
@@ -499,7 +527,12 @@ pub async fn list_drifts(State(state): State<AppState>, headers: HeaderMap, Quer
     }
 }
 
-#[utoipa::path(get, path = "/api/v1/quality", responses((status = 200, body = Vec<QualityIssueDto>)))]
+#[utoipa::path(
+    get,
+    path = "/api/v1/quality",
+    params(("limit" = Option<i64>, Query, description = "Max rows")),
+    responses((status = 200, body = Vec<QualityIssueDto>), (status = 500, body = ProblemDetails))
+)]
 pub async fn list_quality(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
         return r;
@@ -515,7 +548,12 @@ pub async fn list_quality(State(state): State<AppState>, headers: HeaderMap, Que
     }
 }
 
-#[utoipa::path(get, path = "/api/v1/changes", responses((status = 200, body = Vec<ChangeDto>)))]
+#[utoipa::path(
+    get,
+    path = "/api/v1/changes",
+    params(("limit" = Option<i64>, Query, description = "Max rows")),
+    responses((status = 200, body = Vec<ChangeDto>), (status = 500, body = ProblemDetails))
+)]
 pub async fn list_changes(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
         return r;
@@ -540,7 +578,12 @@ pub async fn list_changes(State(state): State<AppState>, headers: HeaderMap, Que
     }
 }
 
-#[utoipa::path(get, path = "/api/v1/imports", responses((status = 200, body = Vec<ImportSummaryDto>)))]
+#[utoipa::path(
+    get,
+    path = "/api/v1/imports",
+    params(("limit" = Option<i64>, Query, description = "Max rows")),
+    responses((status = 200, body = Vec<ImportSummaryDto>), (status = 500, body = ProblemDetails))
+)]
 pub async fn list_imports(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
         return r;

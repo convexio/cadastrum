@@ -49,6 +49,14 @@ paths:
       tags:
       - crate
       operationId: list_changes
+      parameters:
+      - name: limit
+        in: query
+        description: Max rows
+        required: false
+        schema:
+          type: integer
+          format: int64
       responses:
         '200':
           content:
@@ -57,11 +65,24 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/ChangeDto'
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/drifts:
     get:
       tags:
       - crate
       operationId: list_drifts
+      parameters:
+      - name: limit
+        in: query
+        description: Max rows
+        required: false
+        schema:
+          type: integer
+          format: int64
       responses:
         '200':
           content:
@@ -70,6 +91,11 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/DriftDto'
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/enrichment/{name}:
     get:
       tags:
@@ -97,12 +123,62 @@ paths:
       tags:
       - crate
       operationId: list_entities
+      parameters:
+      - name: q
+        in: query
+        description: Search query
+        required: false
+        schema:
+          type: string
+      - name: class
+        in: query
+        description: Filter by canonical class
+        required: false
+        schema:
+          type: string
+      - name: owner_group
+        in: query
+        description: Filter by owner group
+        required: false
+        schema:
+          type: string
+      - name: org_prefix
+        in: query
+        description: Filter by org path prefix
+        required: false
+        schema:
+          type: string
+      - name: state
+        in: query
+        description: Filter by entity state
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page limit
+        required: false
+        schema:
+          type: integer
+          format: int64
+      - name: offset
+        in: query
+        description: Page offset
+        required: false
+        schema:
+          type: integer
+          format: int64
       responses:
         '200':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/EntityListResponse'
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/entities/{id}:
     get:
       tags:
@@ -149,6 +225,14 @@ paths:
       tags:
       - crate
       operationId: list_imports
+      parameters:
+      - name: limit
+        in: query
+        description: Max rows
+        required: false
+        schema:
+          type: integer
+          format: int64
       responses:
         '200':
           content:
@@ -157,6 +241,11 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/ImportSummaryDto'
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/ingest/{source}:
     post:
       tags:
@@ -185,6 +274,14 @@ paths:
       tags:
       - crate
       operationId: list_quality
+      parameters:
+      - name: limit
+        in: query
+        description: Max rows
+        required: false
+        schema:
+          type: integer
+          format: int64
       responses:
         '200':
           content:
@@ -193,11 +290,31 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/QualityIssueDto'
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/services:
     get:
       tags:
       - crate
       operationId: list_services
+      parameters:
+      - name: limit
+        in: query
+        description: Page limit
+        required: false
+        schema:
+          type: integer
+          format: int64
+      - name: offset
+        in: query
+        description: Page offset
+        required: false
+        schema:
+          type: integer
+          format: int64
       responses:
         '200':
           content:
@@ -206,6 +323,11 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/ServiceDto'
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/snapshots/active:
     get:
       tags:

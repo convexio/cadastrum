@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Cadastrum</title>
+		<script>
+			try {
+				const t = localStorage.getItem('cadastrum-theme');
+				if (t === 'dark' || (!t && matchMedia('(prefers-color-scheme: dark)').matches)) {
+					document.documentElement.classList.add('dark');
+				}
+			} catch {}
+		</script>
+		%sveltekit.head%
+	</head>
+	<body>
+		<noscript>
+			<p style="padding: 1rem; font-family: system-ui, sans-serif;">
+				Cadastrum Explorer requires JavaScript. The read-only REST API remains available at <code>/api/v1/</code>.
+			</p>
+		</noscript>
+		<div style="display: contents">%sveltekit.body%</div>
+	</body>
+</html>

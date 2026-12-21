@@ -15,6 +15,7 @@ cadastrum-core.workspace = true
 cadastrum-enrich.workspace = true
 cadastrum-sources.workspace = true
 cadastrum-store.workspace = true
+cadastrum-web.workspace = true
 hex.workspace = true
 http.workspace = true
 hyper.workspace = true

@@ -25,6 +25,7 @@ jobs:
       tree_sha: ${{ steps.verified_tree.outputs.tree_sha }}
       skip_check: ${{ steps.verified_tree.outputs.skip_check }}
       rust_changed: ${{ steps.scope.outputs.rust_changed }}
+      web_changed: ${{ steps.scope.outputs.web_changed }}
     steps:
       - name: Checkout repository
         uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/git-checkout@v1
@@ -49,6 +50,7 @@ jobs:
         run: |
           set -eu
           ci-kit scope --token "$REPO_TOKEN" \
+            --include 'web_changed=^(web/|branding/|docs/openapi\.yaml)' \
             --exclude 'rust_changed=^(docs/architecture\.md|docs/roadmap\.md|README\.md|AGENTS\.md|CLAUDE\.md|LICENSE|SECURITY\.md|\.forgejo/CODEOWNERS)'
 
   secrets:
@@ -121,10 +123,35 @@ jobs:
           cargo_home: /tmp/cargo
           cache_hit: ${{ steps.cargo_cache.outputs.cache_hit }}
 
+  web-check:
+    name: Web Check (Svelte 5 + WCAG)
+    needs: [plan]
+    if: needs.plan.outputs.skip_check != 'true' && needs.plan.outputs.web_changed == 'true'
+    runs-on: ci-kata
+    container:
+      image: docker.io/library/node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          lfs: false
+
+      - name: Install, type-check, lint, test, and build web explorer
+        run: |
+          set -eu
+          cd web
+          npm ci --no-audit --no-fund
+          npm run gen:api:check
+          npm run check
+          npm run lint
+          npm test
+          npm run build
+
   check:
     name: Check
-    needs: [plan, secrets, rust-check]
-    if: always() && needs.plan.result == 'success' && (needs.secrets.result == 'success' || needs.secrets.result == 'skipped') && (needs.rust-check.result == 'success' || needs.rust-check.result == 'skipped')
+    needs: [plan, secrets, rust-check, web-check]
+    if: always() && needs.plan.result == 'success' && (needs.secrets.result == 'success' || needs.secrets.result == 'skipped') && (needs.rust-check.result == 'success' || needs.rust-check.result == 'skipped') && (needs.web-check.result == 'success' || needs.web-check.result == 'skipped')
     runs-on: ci-kata
     steps:
       - name: Record verified tree hint

@@ -18,18 +18,28 @@ run = [
 ]
 
 [tasks.lint]
-description = "Format, clippy, supply-chain, and hook validation"
+description = "Format, clippy, supply-chain, web lint, and hook validation"
 run = [
   "hk validate",
   "cargo fmt --all --check",
   "cargo clippy --workspace --all-targets -- -D warnings",
   "cargo deny check",
+  "npm --prefix web run check",
+  "npm --prefix web run lint",
+  "npm --prefix web run gen:api:check",
 ]
 
 [tasks.test]
-description = "Run workspace unit and PostgreSQL 18 integration tests"
-run = "cargo nextest run --workspace --locked"
+description = "Run workspace unit, PostgreSQL 18 integration, and web tests"
+run = [
+  "cargo nextest run --workspace --locked",
+  "npm --prefix web test",
+]
 
 [tasks.build]
-description = "Build release binary for Cadastrum"
-run = "cargo build --locked --release -p cadastrum"
+description = "Build embedded web UI and release binary for Cadastrum"
+run = [
+  "npm --prefix web ci --no-audit --no-fund",
+  "npm --prefix web run build",
+  "cargo build --locked --release -p cadastrum",
+]

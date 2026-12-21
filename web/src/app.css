@@ -1,0 +1,82 @@
+@import '@convexio/ui/styles.css';
+@import 'tailwindcss';
+@import '../../branding/palette.css';
+@import '@fontsource-variable/ibm-plex-sans';
+@import '@fontsource-variable/jetbrains-mono';
+
+:root {
+	--background: var(--cad-background);
+	--foreground: var(--cad-foreground);
+	--card: var(--cad-card);
+	--card-foreground: var(--cad-card-foreground);
+	--popover: var(--cad-popover);
+	--popover-foreground: var(--cad-popover-foreground);
+	--muted: var(--cad-muted);
+	--muted-foreground: var(--cad-muted-foreground);
+	--accent: var(--cad-accent);
+	--accent-foreground: var(--cad-accent-foreground);
+	--border: var(--cad-border);
+	--input: var(--cad-input);
+	--ring: var(--cad-ring);
+	--primary: var(--cad-primary);
+	--primary-foreground: var(--cad-primary-foreground);
+	--secondary: var(--cad-secondary);
+	--secondary-foreground: var(--cad-secondary-foreground);
+	--radius: var(--cad-radius);
+	--destructive: oklch(0.49 0.2 27);
+	--destructive-foreground: oklch(0.99 0 0);
+	--success: oklch(0.45 0.13 150);
+	--warning: oklch(0.48 0.13 70);
+	--info: oklch(0.46 0.14 240);
+}
+
+.dark {
+	--destructive: oklch(0.72 0.17 25);
+	--destructive-foreground: oklch(0.16 0.015 255);
+	--success: oklch(0.75 0.14 150);
+	--warning: oklch(0.8 0.13 80);
+	--info: oklch(0.75 0.12 240);
+}
+
+@theme inline {
+	--font-sans: var(--cad-font-sans);
+	--font-mono: var(--cad-font-mono);
+}
+
+@layer base {
+	* {
+		border-color: var(--color-border);
+	}
+	html {
+		color-scheme: light;
+	}
+	html.dark {
+		color-scheme: dark;
+	}
+	body {
+		background: var(--color-background);
+		color: var(--color-foreground);
+		font-family: var(--cad-font-sans);
+		font-size: 0.875rem;
+		line-height: 1.45;
+	}
+	:focus-visible {
+		outline: 2px solid var(--color-ring);
+		outline-offset: 2px;
+	}
+	code,
+	pre {
+		font-family: var(--cad-font-mono);
+		font-size: 0.8125rem;
+		font-variant-ligatures: none;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		*,
+		*::before,
+		*::after {
+			animation-duration: 0.01ms !important;
+			animation-iteration-count: 1 !important;
+			transition-duration: 0s !important;
+		}
+	}
+}

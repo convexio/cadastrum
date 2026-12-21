@@ -1,0 +1,44 @@
+/* Cadastrum brand palette: archival cartography slate-indigo OKLCH tokens.
+ * Verified against WCAG 2.2 AA (4.5:1 text, 3.0:1 UI marks) in light and dark themes. */
+:root {
+	--cad-background: oklch(1 0 0);
+	--cad-foreground: oklch(0.16 0.012 252);
+	--cad-card: oklch(1 0 0);
+	--cad-card-foreground: oklch(0.16 0.012 252);
+	--cad-popover: oklch(1 0 0);
+	--cad-popover-foreground: oklch(0.16 0.012 252);
+	--cad-muted: oklch(0.962 0.005 248);
+	--cad-muted-foreground: oklch(0.45 0.02 250);
+	--cad-accent: oklch(0.955 0.01 248);
+	--cad-accent-foreground: oklch(0.2 0.018 252);
+	--cad-border: oklch(0.9 0.01 248);
+	--cad-input: oklch(0.55 0.02 250);
+	--cad-ring: oklch(0.48 0.12 252);
+	--cad-primary: oklch(0.44 0.13 252);
+	--cad-primary-foreground: oklch(0.985 0.004 252);
+	--cad-secondary: oklch(0.955 0.006 248);
+	--cad-secondary-foreground: oklch(0.2 0.018 252);
+	--cad-radius: 0.25rem;
+	--cad-font-sans: 'IBM Plex Sans Variable', ui-sans-serif, system-ui, sans-serif;
+	--cad-font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+.dark {
+	--cad-background: oklch(0.145 0.012 252);
+	--cad-foreground: oklch(0.965 0.005 248);
+	--cad-card: oklch(0.195 0.014 252);
+	--cad-card-foreground: oklch(0.965 0.005 248);
+	--cad-popover: oklch(0.195 0.014 252);
+	--cad-popover-foreground: oklch(0.965 0.005 248);
+	--cad-muted: oklch(0.255 0.015 252);
+	--cad-muted-foreground: oklch(0.75 0.016 248);
+	--cad-accent: oklch(0.26 0.018 252);
+	--cad-accent-foreground: oklch(0.965 0.005 248);
+	--cad-border: oklch(0.32 0.016 252);
+	--cad-input: oklch(0.6 0.02 248);
+	--cad-ring: oklch(0.72 0.11 248);
+	--cad-primary: oklch(0.68 0.13 248);
+	--cad-primary-foreground: oklch(0.14 0.015 252);
+	--cad-secondary: oklch(0.255 0.015 252);
+	--cad-secondary-foreground: oklch(0.965 0.005 248);
+}
