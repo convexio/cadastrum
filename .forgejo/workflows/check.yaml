@@ -1,0 +1,57 @@
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - mq/main
+  workflow_dispatch:
+
+concurrency:
+  group: cadastrum-check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/mq/main' }}
+
+env:
+  CI_CACHE_URL: http://ci-cache.forgejo-ci.svc.cluster.local:8080/cadastrum
+
+jobs:
+  plan:
+    name: Plan Scope & Tree Reuse
+    runs-on: ci-kata
+    outputs:
+      tree_sha: ${{ steps.verified_tree.outputs.tree_sha }}
+      skip_check: ${{ steps.verified_tree.outputs.skip_check }}
+    steps:
+      - name: Checkout repository
+        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/git-checkout@v1
+        with:
+          token: ${{ github.token }}
+          fetch_depth: "50"
+
+      - name: Plan verified-tree reuse
+        id: verified_tree
+        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/verified-tree-plan@v1
+        with:
+          token: ${{ github.token }}
+          ci_cache_url: ${{ env.CI_CACHE_URL }}
+
+  secrets:
+    name: Secrets
+    needs: [plan]
+    if: needs.plan.outputs.skip_check != 'true'
+    uses: ops/ci-kit/.forgejo/workflows/secrets.yaml@v1
+
+  check:
+    name: Check
+    needs: [plan, secrets]
+    if: always() && needs.plan.result == 'success' && (needs.secrets.result == 'success' || needs.secrets.result == 'skipped')
+    runs-on: ci-kata
+    steps:
+      - name: Record verified tree hint
+        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/verified-tree-record@v1
+        with:
+          tree_sha: ${{ needs.plan.outputs.tree_sha }}
+          ci_cache_url: ${{ env.CI_CACHE_URL }}
+          label: All cadastrum checks passed
+          skip_check: ${{ needs.plan.outputs.skip_check }}

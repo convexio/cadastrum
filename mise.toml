@@ -1,0 +1,15 @@
+[tasks.check]
+description = "Run full local CI parity checks"
+depends = ["check:docs", "lint", "test"]
+
+[tasks."check:docs"]
+description = "Validate repository documentation and markdown hygiene"
+run = "git diff --check"
+
+[tasks.lint]
+description = "Validate hk configuration and Forgejo workflows"
+run = "hk validate"
+
+[tasks.test]
+description = "Run test suite (scaffold placeholder until Cargo workspace lands)"
+run = "echo 'No test targets yet (repository scaffolded for H2 2027)'"
