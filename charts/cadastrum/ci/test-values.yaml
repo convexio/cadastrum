@@ -1,0 +1,17 @@
+existingSecret: cadastrum-secrets
+serviceMonitor:
+  enabled: true
+prometheusRule:
+  enabled: true
+networkPolicy:
+  enabled: true
+  egressRules:
+    - ports:
+        - protocol: TCP
+          port: 5432
+tls:
+  enabled: true
+  existingSecret: cadastrum-tls
+route:
+  enabled: true
+  host: cadastrum.example.internal

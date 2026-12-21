@@ -1,0 +1,16 @@
+apiVersion: v2
+name: cadastrum
+description: Operational entity and enrichment catalog on PostgreSQL (Apache-2.0)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/convexio/cadastrum
+keywords:
+  - cmdb
+  - inventory
+  - enrichment
+  - observability
+  - postgresql
+maintainers:
+  - name: Convexio GmbH
+    url: https://convexio.de

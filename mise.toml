@@ -36,6 +36,14 @@ run = [
   "npm --prefix web test",
 ]
 
+[tasks.chart]
+description = "Validate Cadastrum Helm chart (helm lint, helm-unittest, kubeconform -strict)"
+run = "bash scripts/chart-check"
+
+[tasks.e2e]
+description = "Run Docker Compose end-to-end verification"
+run = "bash scripts/e2e.sh"
+
 [tasks.build]
 description = "Build embedded web UI and release binary for Cadastrum"
 run = [

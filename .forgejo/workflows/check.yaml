@@ -26,6 +26,7 @@ jobs:
       skip_check: ${{ steps.verified_tree.outputs.skip_check }}
       rust_changed: ${{ steps.scope.outputs.rust_changed }}
       web_changed: ${{ steps.scope.outputs.web_changed }}
+      charts_changed: ${{ steps.scope.outputs.charts_changed }}
     steps:
       - name: Checkout repository
         uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/git-checkout@v1
@@ -51,7 +52,8 @@ jobs:
           set -eu
           ci-kit scope --token "$REPO_TOKEN" \
             --include 'web_changed=^(web/|branding/|docs/openapi\.yaml)' \
-            --exclude 'rust_changed=^(docs/architecture\.md|docs/roadmap\.md|README\.md|AGENTS\.md|CLAUDE\.md|LICENSE|SECURITY\.md|\.forgejo/CODEOWNERS)'
+            --include 'charts_changed=^charts/' \
+            --exclude 'rust_changed=^(docs/architecture\.md|docs/roadmap\.md|README\.md|AGENTS\.md|CLAUDE\.md|LICENSE|SECURITY\.md|\.forgejo/CODEOWNERS|charts/|dashboards/)'
 
   secrets:
     name: Secrets
@@ -148,10 +150,20 @@ jobs:
           npm test
           npm run build
 
+  helm-check:
+    name: Helm Check
+    needs: [plan]
+    if: needs.plan.outputs.skip_check != 'true' && needs.plan.outputs.charts_changed == 'true'
+    uses: ops/ci-kit/.forgejo/workflows/helm-check.yaml@v1
+    with:
+      charts_dir: charts
+      release_name: cadastrum
+      strict: true
+
   check:
     name: Check
-    needs: [plan, secrets, rust-check, web-check]
-    if: always() && needs.plan.result == 'success' && (needs.secrets.result == 'success' || needs.secrets.result == 'skipped') && (needs.rust-check.result == 'success' || needs.rust-check.result == 'skipped') && (needs.web-check.result == 'success' || needs.web-check.result == 'skipped')
+    needs: [plan, secrets, rust-check, web-check, helm-check]
+    if: always() && needs.plan.result == 'success' && (needs.secrets.result == 'success' || needs.secrets.result == 'skipped') && (needs.rust-check.result == 'success' || needs.rust-check.result == 'skipped') && (needs.web-check.result == 'success' || needs.web-check.result == 'skipped') && (needs.helm-check.result == 'success' || needs.helm-check.result == 'skipped')
     runs-on: ci-kata
     steps:
       - name: Record verified tree hint

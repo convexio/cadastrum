@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Offline Helm chart validation: helm lint, helm-unittest, and kubeconform -strict.
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+chart_dir="${1:-$repo_root/charts/cadastrum}"
+
+echo "==> helm lint --strict"
+helm lint --strict "$chart_dir" -f "$chart_dir/ci/test-values.yaml"
+
+echo "==> helm-unittest"
+if command -v helm-unittest >/dev/null 2>&1; then
+  helm-unittest "$chart_dir"
+else
+  helm unittest "$chart_dir"
+fi
+
+echo "==> helm template | kubeconform -strict"
+helm template cadastrum "$chart_dir" -f "$chart_dir/ci/test-values.yaml" | \
+  kubeconform -strict -summary -kubernetes-version 1.33.0 \
+    -skip Route \
+    -schema-location default \
+    -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+
+echo "ok: Helm chart validation passed"

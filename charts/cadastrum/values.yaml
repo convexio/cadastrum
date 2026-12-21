@@ -1,0 +1,118 @@
+# Default values for Cadastrum.
+replicaCount: 1
+
+image:
+  repository: ghcr.io/convexio/cadastrum
+  pullPolicy: IfNotPresent
+  tag: ""
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  automountServiceAccountToken: false
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+# OpenShift & Kubernetes Restricted Pod Security Standards compliant.
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 8080
+  targetPort: 8080
+  annotations: {}
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+# Cadastrum configuration rendered into /etc/cadastrum/cadastrum.toml.
+# Supply secrets via `existingSecret` (mounted as env vars or /run/secrets).
+config: |
+  [server]
+  listen = "0.0.0.0:8080"
+  enable_ui = true
+  enable_mcp = true
+  sync_poll_seconds = 30
+
+  [database]
+  url = "${CADASTRUM_DATABASE_URL}"
+  max_connections = 16
+
+  [auth]
+  reader_tokens = ["${CADASTRUM_READER_TOKEN}"]
+  ingester_tokens = ["${CADASTRUM_INGESTER_TOKEN}"]
+  admin_tokens = ["${CADASTRUM_ADMIN_TOKEN}"]
+
+# Name of an existing Secret containing CADASTRUM_DATABASE_URL and bearer tokens.
+existingSecret: ""
+
+# Optional TLS Secret containing tls.crt, tls.key, and optional ca.crt.
+tls:
+  enabled: false
+  existingSecret: ""
+  mountPath: /etc/cadastrum/tls
+
+# Writable scratch volume for atomic enrichment exports when readOnlyRootFilesystem is enabled.
+enrichmentVolume:
+  enabled: true
+  mountPath: /var/lib/cadastrum/enrichment
+  sizeLimit: 256Mi
+
+livenessProbe:
+  path: /healthz
+  initialDelaySeconds: 5
+  periodSeconds: 15
+  timeoutSeconds: 3
+
+readinessProbe:
+  path: /readyz
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 3
+
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  scrapeTimeout: 10s
+  labels: {}
+
+prometheusRule:
+  enabled: false
+  labels: {}
+
+networkPolicy:
+  enabled: false
+  egressRules: []
+
+route:
+  enabled: false
+  host: ""
+  annotations: {}
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
