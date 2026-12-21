@@ -1,0 +1,768 @@
+openapi: 3.1.0
+info:
+  title: Cadastrum API
+  description: Read-only operational entity and enrichment catalog API.
+  license:
+    name: Apache-2.0
+  version: 0.1.0
+paths:
+  /api/v1/admin/prune:
+    post:
+      tags:
+      - crate
+      operationId: admin_prune
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {}
+  /api/v1/admin/reconcile:
+    post:
+      tags:
+      - crate
+      operationId: admin_reconcile
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {}
+  /api/v1/changes:
+    get:
+      tags:
+      - crate
+      operationId: list_changes
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ChangeDto'
+  /api/v1/drifts:
+    get:
+      tags:
+      - crate
+      operationId: list_drifts
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DriftDto'
+  /api/v1/enrichment/{name}:
+    get:
+      tags:
+      - crate
+      operationId: get_enrichment_bundle
+      parameters:
+      - name: name
+        in: path
+        description: Enrichment bundle name
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Compiled enrichment bundle
+        '304':
+          description: Not Modified
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /api/v1/entities:
+    get:
+      tags:
+      - crate
+      operationId: list_entities
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntityListResponse'
+  /api/v1/entities/{id}:
+    get:
+      tags:
+      - crate
+      operationId: get_entity
+      parameters:
+      - name: id
+        in: path
+        description: Canonical entity ID
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntityDetailResponse'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /api/v1/entities/{id}/blast-radius:
+    get:
+      tags:
+      - crate
+      operationId: get_entity_blast_radius
+      parameters:
+      - name: id
+        in: path
+        description: Canonical entity ID
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlastRadiusDto'
+  /api/v1/imports:
+    get:
+      tags:
+      - crate
+      operationId: list_imports
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ImportSummaryDto'
+  /api/v1/ingest/{source}:
+    post:
+      tags:
+      - crate
+      operationId: ingest_source
+      parameters:
+      - name: source
+        in: path
+        description: Configured push source name
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestResponse'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /api/v1/quality:
+    get:
+      tags:
+      - crate
+      operationId: list_quality
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/QualityIssueDto'
+  /api/v1/services:
+    get:
+      tags:
+      - crate
+      operationId: list_services
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ServiceDto'
+  /api/v1/snapshots/active:
+    get:
+      tags:
+      - crate
+      operationId: get_active_snapshot
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActiveSnapshotDto'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /api/v1/snapshots/active/excubio:
+    get:
+      tags:
+      - crate
+      operationId: export_excubio_snapshot
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {}
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /api/v1/snapshots/active/hosts:
+    get:
+      tags:
+      - crate
+      operationId: export_hosts
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/HostExportDto'
+  /api/v1/targets/{name}:
+    get:
+      tags:
+      - crate
+      operationId: get_targets
+      parameters:
+      - name: name
+        in: path
+        description: Target view name
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TargetDto'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /api/v1/topology/probable-causes:
+    post:
+      tags:
+      - crate
+      operationId: post_probable_causes
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProbableCausesRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProbableCauseDto'
+  /healthz:
+    get:
+      tags:
+      - crate
+      operationId: healthz
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /readyz:
+    get:
+      tags:
+      - crate
+      operationId: readyz
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+components:
+  schemas:
+    ActiveSnapshotDto:
+      type: object
+      required:
+      - id
+      - number
+      - activated_at
+      - counts
+      - changes
+      properties:
+        id:
+          type: string
+        number:
+          type: integer
+          format: int64
+        activated_at:
+          type: string
+        counts: {}
+        changes: {}
+        report: {}
+    AliasDto:
+      type: object
+      required:
+      - alias
+      - kind
+      properties:
+        alias:
+          type: string
+        kind:
+          type: string
+    BlastRadiusDto:
+      type: object
+      required:
+      - root_entity_id
+      - affected_entities
+      - affected_services
+      - affected_org_paths
+      properties:
+        root_entity_id:
+          type: string
+        affected_entities:
+          type: array
+          items:
+            type: string
+        affected_services:
+          type: array
+          items:
+            type: string
+        affected_org_paths:
+          type: array
+          items:
+            type: array
+            items:
+              type: string
+    ChangeDto:
+      type: object
+      required:
+      - id
+      - snapshot_number
+      - entity_id
+      - change_kind
+      - diff
+      - changed_at
+      properties:
+        id:
+          type: integer
+          format: int64
+        snapshot_number:
+          type: integer
+          format: int64
+        entity_id:
+          type: string
+        change_kind:
+          type: string
+        old_state:
+          type:
+          - string
+          - 'null'
+        new_state:
+          type:
+          - string
+          - 'null'
+        diff: {}
+        changed_at:
+          type: string
+    DriftDto:
+      type: object
+      required:
+      - entity_id
+      - source
+      - source_ref
+      - field_path
+      - desired
+      - actual
+      properties:
+        entity_id:
+          type: string
+        source:
+          type: string
+        source_ref:
+          type: string
+        field_path:
+          type: string
+        desired: {}
+        actual: {}
+    EdgeDto:
+      type: object
+      required:
+      - from_id
+      - to_id
+      - kind
+      - source
+      - attrs
+      properties:
+        from_id:
+          type: string
+        to_id:
+          type: string
+        kind:
+          type: string
+        source:
+          type: string
+        attrs:
+          type: object
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
+    EntityDetailResponse:
+      type: object
+      required:
+      - entity
+      - aliases
+      - records
+      - outbound_edges
+      - inbound_edges
+      - services
+      - drifts
+      properties:
+        entity:
+          $ref: '#/components/schemas/EntityDto'
+        aliases:
+          type: array
+          items:
+            $ref: '#/components/schemas/AliasDto'
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProvenanceRecordDto'
+        outbound_edges:
+          type: array
+          items:
+            $ref: '#/components/schemas/EdgeDto'
+        inbound_edges:
+          type: array
+          items:
+            $ref: '#/components/schemas/EdgeDto'
+        services:
+          type: array
+          items:
+            type: string
+        drifts:
+          type: array
+          items:
+            $ref: '#/components/schemas/DriftDto'
+    EntityDto:
+      type: object
+      required:
+      - id
+      - name
+      - class
+      - state
+      - org_path
+      - attrs
+      - provenance
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        class:
+          type: string
+        source_type:
+          type:
+          - string
+          - 'null'
+        subtype:
+          type:
+          - string
+          - 'null'
+        state:
+          type: string
+        owner_group:
+          type:
+          - string
+          - 'null'
+        owner_group_source:
+          type:
+          - string
+          - 'null'
+        org_path:
+          type: array
+          items:
+            type: string
+        attrs:
+          type: object
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
+        provenance:
+          type: object
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
+    EntityListResponse:
+      type: object
+      required:
+      - total
+      - items
+      properties:
+        total:
+          type: integer
+          format: int64
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/EntityDto'
+    HealthResponse:
+      type: object
+      required:
+      - status
+      - version
+      properties:
+        status:
+          type: string
+        version:
+          type: string
+    HostExportDto:
+      type: object
+      required:
+      - key
+      - entity_id
+      - name
+      - class
+      - org_path
+      - labels
+      properties:
+        key:
+          type: string
+        entity_id:
+          type: string
+        name:
+          type: string
+        fqdn:
+          type:
+          - string
+          - 'null'
+        ip:
+          type:
+          - string
+          - 'null'
+        class:
+          type: string
+        owner_group:
+          type:
+          - string
+          - 'null'
+        org_path:
+          type: array
+          items:
+            type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
+    ImportSummaryDto:
+      type: object
+      required:
+      - id
+      - source
+      - source_kind
+      - state
+      - counts
+      - started_at
+      properties:
+        id:
+          type: string
+        source:
+          type: string
+        source_kind:
+          type: string
+        state:
+          type: string
+        counts: {}
+        report: {}
+        started_at:
+          type: string
+        finished_at:
+          type:
+          - string
+          - 'null'
+    IngestResponse:
+      type: object
+      required:
+      - import
+      - merge
+      properties:
+        import: {}
+        merge: {}
+    ProbableCauseDto:
+      type: object
+      required:
+      - entity_id
+      - covered_entities
+      - max_distance
+      properties:
+        entity_id:
+          type: string
+        covered_entities:
+          type: integer
+          minimum: 0
+        max_distance:
+          type: integer
+          minimum: 0
+    ProbableCausesRequest:
+      type: object
+      required:
+      - entity_ids
+      properties:
+        entity_ids:
+          type: array
+          items:
+            type: string
+        max_depth:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+    ProblemDetails:
+      type: object
+      required:
+      - title
+      - status
+      - detail
+      properties:
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+          minimum: 0
+        detail:
+          type: string
+    ProvenanceRecordDto:
+      type: object
+      required:
+      - source
+      - source_ref
+      - entity_id
+      properties:
+        source:
+          type: string
+        source_ref:
+          type: string
+        entity_id:
+          type: string
+        desired_spec: {}
+        actual_result: {}
+        observed_at:
+          type:
+          - string
+          - 'null'
+    QualityIssueDto:
+      type: object
+      required:
+      - source
+      - kind
+      - detail
+      properties:
+        source:
+          type: string
+        kind:
+          type: string
+        entity_id:
+          type:
+          - string
+          - 'null'
+        detail: {}
+    ServiceDto:
+      type: object
+      required:
+      - id
+      - name
+      - org_path
+      - attrs
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        criticality:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        hours:
+          type:
+          - string
+          - 'null'
+        owner_group:
+          type:
+          - string
+          - 'null'
+        owner_group_source:
+          type:
+          - string
+          - 'null'
+        itsm_ref:
+          type:
+          - string
+          - 'null'
+        parent_id:
+          type:
+          - string
+          - 'null'
+        org_path:
+          type: array
+          items:
+            type: string
+        attrs:
+          type: object
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
+    TargetDto:
+      type: object
+      required:
+      - key
+      - address
+      - name
+      - entity_id
+      - attrs
+      properties:
+        key:
+          type: string
+        address:
+          type: string
+        name:
+          type: string
+        entity_id:
+          type: string
+        attrs:
+          type: object
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string

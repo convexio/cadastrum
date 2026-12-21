@@ -1,0 +1,191 @@
+//! Pure deterministic topology graph queries and probable root-cause ranking
+//! over a reconciled [`SnapshotRows`].
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use serde::{Deserialize, Serialize};
+
+use crate::merge::{EdgeRow, SnapshotRows};
+
+/// Impact blast radius computed from a seed entity.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlastRadius {
+    pub root_entity_id: String,
+    pub affected_entities: Vec<String>,
+    pub affected_services: Vec<String>,
+    pub affected_org_paths: Vec<Vec<String>>,
+}
+
+/// Candidate upstream root-cause entity ranked by causal coverage of an affected set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbableCause {
+    pub entity_id: String,
+    pub covered_entities: usize,
+    pub max_distance: usize,
+}
+
+/// Adjacency index over a reconciled snapshot's directed edges and service links.
+#[derive(Clone, Debug, Default)]
+pub struct TopologyGraph {
+    /// `from -> [(to, kind)]` (e.g. VM `runs_on` Hypervisor, App `depends_on` DB).
+    outbound: BTreeMap<String, Vec<(String, String)>>,
+    /// `to -> [(from, kind)]` (dependents impacted when `to` degrades).
+    inbound: BTreeMap<String, Vec<(String, String)>>,
+    /// `entity_id -> service_ids`.
+    entity_services: BTreeMap<String, BTreeSet<String>>,
+    /// `entity_id -> org_path`.
+    org_paths: BTreeMap<String, Vec<String>>,
+}
+
+impl TopologyGraph {
+    pub fn from_snapshot(rows: &SnapshotRows) -> Self {
+        let mut g = Self::default();
+        for (id, ent) in &rows.entities {
+            if !ent.org_path.is_empty() {
+                g.org_paths.insert(id.clone(), ent.org_path.clone());
+            }
+        }
+        for EdgeRow { from_id, to_id, kind, .. } in &rows.edges {
+            g.outbound.entry(from_id.clone()).or_default().push((to_id.clone(), kind.clone()));
+            g.inbound.entry(to_id.clone()).or_default().push((from_id.clone(), kind.clone()));
+        }
+        for (entity_id, service_id) in &rows.entity_services {
+            g.entity_services.entry(entity_id.clone()).or_default().insert(service_id.clone());
+        }
+        g
+    }
+
+    /// Returns all directly or transitively connected neighbors (undirected) up to `max_depth`.
+    pub fn neighbors(&self, seed: &str, max_depth: usize) -> Vec<String> {
+        let mut visited = BTreeSet::from([seed.to_owned()]);
+        let mut queue = VecDeque::from([(seed.to_owned(), 0usize)]);
+        let mut result = Vec::new();
+        while let Some((node, depth)) = queue.pop_front() {
+            if depth >= max_depth {
+                continue;
+            }
+            for (next, _) in self.outbound.get(&node).into_iter().flatten().chain(self.inbound.get(&node).into_iter().flatten()) {
+                if visited.insert(next.clone()) {
+                    result.push(next.clone());
+                    queue.push_back((next.clone(), depth + 1));
+                }
+            }
+        }
+        result.sort();
+        result
+    }
+
+    /// Computes downstream blast radius: all entities that depend on or run on `root` (following inbound edges).
+    pub fn blast_radius(&self, root: &str, max_depth: usize) -> BlastRadius {
+        let mut visited = BTreeSet::from([root.to_owned()]);
+        let mut queue = VecDeque::from([(root.to_owned(), 0usize)]);
+        while let Some((node, depth)) = queue.pop_front() {
+            if depth >= max_depth {
+                continue;
+            }
+            if let Some(dependents) = self.inbound.get(&node) {
+                for (dep, _) in dependents {
+                    if visited.insert(dep.clone()) {
+                        queue.push_back((dep.clone(), depth + 1));
+                    }
+                }
+            }
+        }
+        let mut affected_services = BTreeSet::new();
+        let mut affected_orgs = BTreeSet::new();
+        for ent in &visited {
+            if let Some(svcs) = self.entity_services.get(ent) {
+                affected_services.extend(svcs.iter().cloned());
+            }
+            if let Some(org) = self.org_paths.get(ent) {
+                affected_orgs.insert(org.clone());
+            }
+        }
+        visited.remove(root);
+        BlastRadius {
+            root_entity_id: root.to_owned(),
+            affected_entities: visited.into_iter().collect(),
+            affected_services: affected_services.into_iter().collect(),
+            affected_org_paths: affected_orgs.into_iter().collect(),
+        }
+    }
+
+    /// Ranks candidate upstream root-cause entities for a set of simultaneously alerting entities.
+    ///
+    /// An upstream entity `u` covers affected entity `a` if `a` can reach `u` via outbound
+    /// dependency edges (`runs_on`, `depends_on`, `belongs_to`, `routes_to`) within `max_depth`.
+    pub fn probable_root_causes(&self, affected: &[String], max_depth: usize) -> Vec<ProbableCause> {
+        let mut coverage: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for start in affected {
+            let mut visited = BTreeMap::from([(start.clone(), 0usize)]);
+            let mut queue = VecDeque::from([(start.clone(), 0usize)]);
+            while let Some((node, depth)) = queue.pop_front() {
+                if depth >= max_depth {
+                    continue;
+                }
+                if let Some(upstreams) = self.outbound.get(&node) {
+                    for (up, _) in upstreams {
+                        if !visited.contains_key(up) {
+                            visited.insert(up.clone(), depth + 1);
+                            queue.push_back((up.clone(), depth + 1));
+                        }
+                    }
+                }
+            }
+            for (candidate, dist) in visited {
+                let entry = coverage.entry(candidate).or_insert((0, 0));
+                entry.0 += 1;
+                entry.1 = entry.1.max(dist);
+            }
+        }
+        let mut ranked: Vec<ProbableCause> =
+            coverage.into_iter().map(|(entity_id, (covered_entities, max_distance))| ProbableCause { entity_id, covered_entities, max_distance }).collect();
+        ranked.sort_by(|a, b| {
+            b.covered_entities.cmp(&a.covered_entities).then_with(|| a.max_distance.cmp(&b.max_distance)).then_with(|| a.entity_id.cmp(&b.entity_id))
+        });
+        ranked
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::merge::{EntityRow, SnapshotRows};
+    use crate::records::EntityState;
+
+    fn ent(name: &str, org: &[&str]) -> EntityRow {
+        EntityRow {
+            name: name.into(),
+            class: "host".into(),
+            source_type: None,
+            subtype: None,
+            state: EntityState::Present,
+            owner_group: None,
+            owner_group_source: None,
+            org_path: org.iter().map(|s| (*s).to_owned()).collect(),
+            attrs: BTreeMap::new(),
+            provenance: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn computes_blast_radius_and_probable_root_cause() {
+        let mut rows = SnapshotRows::default();
+        rows.entities.insert("hv-1".into(), ent("hv-1", &["prod", "infra"]));
+        rows.entities.insert("vm-1".into(), ent("vm-1", &["prod", "payments"]));
+        rows.entities.insert("vm-2".into(), ent("vm-2", &["prod", "billing"]));
+        rows.edges.insert(EdgeRow { from_id: "vm-1".into(), to_id: "hv-1".into(), kind: "runs_on".into(), source: "vc".into(), attrs: BTreeMap::new() });
+        rows.edges.insert(EdgeRow { from_id: "vm-2".into(), to_id: "hv-1".into(), kind: "runs_on".into(), source: "vc".into(), attrs: BTreeMap::new() });
+        rows.entity_services.insert(("vm-1".into(), "svc/payments".into()));
+        rows.entity_services.insert(("vm-2".into(), "svc/billing".into()));
+
+        let graph = TopologyGraph::from_snapshot(&rows);
+        let br = graph.blast_radius("hv-1", 3);
+        assert_eq!(br.affected_entities, vec!["vm-1", "vm-2"]);
+        assert_eq!(br.affected_services, vec!["svc/billing", "svc/payments"]);
+
+        let causes = graph.probable_root_causes(&["vm-1".into(), "vm-2".into()], 3);
+        assert_eq!(causes[0].entity_id, "hv-1");
+        assert_eq!(causes[0].covered_entities, 2);
+    }
+}
