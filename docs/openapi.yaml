@@ -26,6 +26,24 @@ paths:
           content:
             application/json:
               schema: {}
+  /api/v1/admin/sync:
+    post:
+      tags:
+      - crate
+      operationId: admin_sync
+      parameters:
+      - name: source
+        in: query
+        description: Optional single source name to sync
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncRunResponse'
   /api/v1/changes:
     get:
       tags:
@@ -743,6 +761,42 @@ components:
             type: string
           propertyNames:
             type: string
+    SourceSyncResult:
+      type: object
+      required:
+      - source
+      - kind
+      - status
+      properties:
+        source:
+          type: string
+        kind:
+          type: string
+        status:
+          type: string
+        entities:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          minimum: 0
+        error:
+          type:
+          - string
+          - 'null'
+    SyncRunResponse:
+      type: object
+      required:
+      - sources
+      - reconciled
+      properties:
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceSyncResult'
+        reconciled:
+          type: boolean
+        snapshot: {}
     TargetDto:
       type: object
       required:

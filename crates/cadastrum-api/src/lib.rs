@@ -4,6 +4,7 @@ pub mod auth;
 pub mod mcp;
 pub mod metrics;
 pub mod openapi;
+pub mod scheduler;
 pub mod tls;
 
 use std::net::SocketAddr;
@@ -66,6 +67,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/imports", get(list_imports))
         .route("/api/v1/ingest/{source}", post(ingest_source))
         .route("/api/v1/admin/reconcile", post(admin_reconcile))
+        .route("/api/v1/admin/sync", post(admin_sync))
         .route("/api/v1/admin/prune", post(admin_prune));
 
     if state.config.server.enable_mcp {
@@ -77,6 +79,7 @@ pub fn router(state: AppState) -> Router {
 
 /// Serves the Cadastrum HTTP or PQC-TLS HTTPS server until shutdown.
 pub async fn serve(state: AppState) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    scheduler::spawn_scheduler(state.clone());
     let addr: SocketAddr = state.config.server.listen.parse()?;
     let app = router(state.clone());
 
@@ -604,6 +607,27 @@ pub async fn admin_reconcile(State(state): State<AppState>, headers: HeaderMap) 
     match reconcile_and_publish(&state).await {
         Ok(m) => Json(serde_json::to_value(&m).unwrap_or_default()).into_response(),
         Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Reconcile Error", e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AdminSyncQuery {
+    pub source: Option<String>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/sync",
+    params(("source" = Option<String>, Query, description = "Optional single source name to sync")),
+    responses((status = 200, body = crate::scheduler::SyncRunResponse))
+)]
+pub async fn admin_sync(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<AdminSyncQuery>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Admin) {
+        return r;
+    }
+    match scheduler::run_sync_once(&state, q.source.as_deref()).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Sync Error", e),
     }
 }
 
