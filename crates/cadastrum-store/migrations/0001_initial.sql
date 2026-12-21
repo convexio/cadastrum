@@ -7,9 +7,10 @@ CREATE SCHEMA IF NOT EXISTS catalog_v1;
 
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cadastrum_reader') THEN
-        CREATE ROLE cadastrum_reader NOLOGIN;
-    END IF;
+    CREATE ROLE cadastrum_reader NOLOGIN;
+EXCEPTION
+    WHEN duplicate_object OR unique_violation THEN
+        NULL;
 END
 $$;
 
