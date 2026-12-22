@@ -30,14 +30,14 @@ identity merges.
 
 ### Placeholder rejection & ambiguity quarantine
 
-- **Placeholder rejection:** Known junk values (such as `TBD`, `N/A`,
-  `00000000-0000-0000-0000-000000000000`, `localhost`) are discarded before
-  matching and recorded as `placeholder_ignored` quality findings.
+- **Placeholder rejection:** Cadastrum discards placeholder aliases before
+  matching and records them as `placeholder_ignored` quality findings. Defaults
+  include `0`, `n/a`, `unknown`, `default string`, and the nil UUID
+  (`00000000-0000-0000-0000-000000000000`). Setting `[model].placeholders`
+  replaces the default list.
 - **Intra-source collision quarantine:** If a transitive identity component
-  would combine two distinct records from the *same* source, or exceeds
-  `[model].max_merge_size`, Cadastrum refuses to silently merge them. The
-  component is split and flagged as an `ambiguous_key` quality issue so
-  operators can fix the upstream data.
+  contains two distinct records from the *same* source, Cadastrum splits the
+  component into individual records and flags each one as `ambiguous_key`.
 - **Stable entity IDs:** Cadastrum retains the prior
   `(source, source_ref) -> entity_id` mapping so canonical entity identifiers
   stay stable across snapshots even as additional sources attach to an entity.
@@ -49,7 +49,6 @@ Configure source authority in `[model]`:
 ```toml
 [model]
 precedence = ["cmdb_sql", "infoblox", "ldap_computers", "k8s_prod", "aap_prod", "strataplane"]
-max_merge_size = 8
 
 [model.guards]
 min_entities = 100
@@ -89,7 +88,7 @@ corrupting data:
 
 | Finding Kind | Meaning |
 | --- | --- |
-| `ambiguous_key` | Intra-source key collision or over-large merge component quarantined |
+| `ambiguous_key` | Identity key collision within a source or a transitive match linking records from the same source |
 | `duplicate_ip` | Multiple present entities share an IP address alias |
 | `placeholder_ignored` | Placeholder serial, UUID, or hostname discarded during normalization |
 | `unmapped_class` | Upstream `source_type` fell back to default class mapping |

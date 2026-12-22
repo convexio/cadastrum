@@ -71,7 +71,6 @@ config: |
 
   [model]
   precedence = ["cmdb_sql", "infoblox", "k8s_prod"]
-  max_merge_size = 8
 
   [model.guards]
   min_entities = 50

@@ -43,10 +43,10 @@ such as **Strataplane**:
 - **`GET /api/v1/snapshots/active/hosts`:** Exports canonical active hosts,
   FQDNs, IPs, labels, `owner_group`, and `org_path` so Strataplane can
   reconcile expected managed hosts against enrolled fleet agents.
-- **`GET /api/v1/targets/{name}`:** Evaluates declarative `[[target_views]]`
-  rules (filtered by `classes` and `where_attrs`, projected with `address_kind`,
-  `port`, and `include_attrs`) for Prometheus HTTP service discovery and
-  fleet-wide exporter targeting.
+- **`GET /api/v1/targets/{name}`:** Filters present entities by `classes`,
+  `where_attrs`, and `org_prefix` in the named `[[target_views]]` rule.
+  Each target includes the address selected by `address_kind` without a port,
+  along with `key`, `name`, `entity_id`, and all entity attributes in `attrs`.
 
 Example target view in `cadastrum.toml`:
 
@@ -55,8 +55,6 @@ Example target view in `cadastrum.toml`:
 name = "linux-exporters"
 classes = ["host"]
 address_kind = "fqdn"
-port = 9100
-include_attrs = ["os", "environment", "location"]
 
 [target_views.where_attrs]
 os = "Linux"
