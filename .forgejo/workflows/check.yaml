@@ -14,6 +14,7 @@ concurrency:
 
 env:
   CI_CACHE_URL: http://ci-cache.forgejo-ci.svc.cluster.local:8080/cadastrum
+  DISTROLESS_BASE: gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 
 jobs:
   plan:
@@ -60,6 +61,14 @@ jobs:
     needs: [plan]
     if: needs.plan.outputs.skip_check != 'true'
     uses: ops/ci-kit/.forgejo/workflows/secrets.yaml@v1
+
+  openapi:
+    name: OpenAPI Lint
+    needs: [plan]
+    if: needs.plan.outputs.skip_check != 'true'
+    uses: ops/ci-kit/.forgejo/workflows/openapi-check.yaml@v1
+    with:
+      specs: docs/openapi.yaml
 
   rust-check:
     name: Rust Check (Linux + PostgreSQL 18)
@@ -150,6 +159,28 @@ jobs:
           npm test
           npm run build
 
+  web-e2e:
+    name: Web Playwright & Axe WCAG 2.2 AA
+    needs: [plan]
+    if: needs.plan.outputs.skip_check != 'true' && needs.plan.outputs.web_changed == 'true'
+    runs-on: ci-kata
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          lfs: false
+
+      - name: Build explorer and run Playwright UI invariants + Axe audit
+        run: |
+          set -eu
+          cd web
+          npm ci --no-audit --no-fund
+          npm run build
+          npx playwright test
+
   helm-check:
     name: Helm Check
     needs: [plan]
@@ -162,8 +193,8 @@ jobs:
 
   check:
     name: Check
-    needs: [plan, secrets, rust-check, web-check, helm-check]
-    if: always() && needs.plan.result == 'success' && (needs.secrets.result == 'success' || needs.secrets.result == 'skipped') && (needs.rust-check.result == 'success' || needs.rust-check.result == 'skipped') && (needs.web-check.result == 'success' || needs.web-check.result == 'skipped') && (needs.helm-check.result == 'success' || needs.helm-check.result == 'skipped')
+    needs: [plan, secrets, openapi, rust-check, web-check, web-e2e, helm-check]
+    if: always() && needs.plan.result == 'success' && (needs.secrets.result == 'success' || needs.secrets.result == 'skipped') && (needs.openapi.result == 'success' || needs.openapi.result == 'skipped') && (needs.rust-check.result == 'success' || needs.rust-check.result == 'skipped') && (needs.web-check.result == 'success' || needs.web-check.result == 'skipped') && (needs.web-e2e.result == 'success' || needs.web-e2e.result == 'skipped') && (needs.helm-check.result == 'success' || needs.helm-check.result == 'skipped')
     runs-on: ci-kata
     steps:
       - name: Record verified tree hint
@@ -173,3 +204,85 @@ jobs:
           ci_cache_url: ${{ env.CI_CACHE_URL }}
           label: All cadastrum checks passed
           skip_check: ${{ needs.plan.outputs.skip_check }}
+
+  publish:
+    name: Build & Publish Distroless OCI Image
+    needs: [check]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ci-kata-large
+    container:
+      image: afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/rust-ci:main-2317@sha256:f97672a8ed161533145c21737b05c971c97c08304adccd0146c750f3b2b503da
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      CARGO_HOME: /tmp/cargo
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+      RUSTC_WRAPPER: /opt/rust-ci/bin/sccache
+      SCCACHE_WEBDAV_ENDPOINT: http://ci-cache.forgejo-ci.svc.cluster.local:8080/cadastrum/sccache
+      SCCACHE_WEBDAV_DISABLE_CREATE_DIR: "true"
+    steps:
+      - name: Checkout repository
+        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/git-checkout@v1
+        with:
+          token: ${{ github.token }}
+
+      - name: Restore Cargo registry cache
+        id: cargo_cache
+        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/cargo-cache@v1
+        with:
+          mode: restore
+          ci_cache_url: ${{ env.CI_CACHE_URL }}
+          cargo_home: /tmp/cargo
+
+      - name: Build release binary and publish non-root distroless image
+        env:
+          REGISTRY_HOST: ${{ secrets.REGISTRY_HOST }}
+          REGISTRY_TOKEN: ${{ secrets.PACKAGE_TOKEN }}
+          REGISTRY_USERNAME: ${{ secrets.PACKAGE_USER }}
+        run: |
+          set -eu
+          if [ -z "$REGISTRY_HOST" ]; then
+            echo "REGISTRY_HOST secret is not set; skipping OCI image publish"
+            exit 0
+          fi
+
+          mkdir -p "$CARGO_HOME" .release/usr/local/bin
+
+          sccache --zero-stats || true
+          cargo build --locked --release -p cadastrum --bin cadastrum
+          sccache --show-stats || true
+
+          cp target/release/cadastrum .release/usr/local/bin/cadastrum
+          chmod 0755 .release/usr/local/bin/cadastrum
+
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=a+rX,go-w \
+            --format=posix --pax-option=delete=atime,delete=ctime \
+            -C .release -cf .release/layer.tar usr
+
+          auth_dir="$(mktemp -d)"
+          trap 'rm -rf "$auth_dir"' EXIT
+          export DOCKER_CONFIG="$auth_dir"
+          printf '%s' "$REGISTRY_TOKEN" | crane auth login --username "$REGISTRY_USERNAME" --password-stdin "$REGISTRY_HOST" >/dev/null
+
+          repository="$REGISTRY_HOST/convexio/cadastrum"
+          release_tag="main-$((1000 + GITHUB_RUN_NUMBER))"
+
+          crane mutate --platform linux/amd64 \
+            --append .release/layer.tar \
+            --tag "$repository:sha-$GITHUB_SHA" \
+            --user 65532:65532 \
+            --exposed-ports 8080/tcp \
+            --entrypoint /usr/local/bin/cadastrum \
+            --cmd=serve,--config,/etc/cadastrum/cadastrum.toml \
+            --label "org.opencontainers.image.title=Cadastrum" \
+            --label "org.opencontainers.image.licenses=Apache-2.0" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            "$DISTROLESS_BASE" >/dev/null
+
+          crane config "$repository:sha-$GITHUB_SHA" | grep -q '"User":"65532:65532"'
+          crane tag "$repository:sha-$GITHUB_SHA" "$release_tag"
+          crane tag "$repository:sha-$GITHUB_SHA" "latest"
+
+          printf 'Published %s:%s (%s)\n' "$repository" "$release_tag" \
+            "$(crane digest --platform linux/amd64 "$repository:$release_tag")"

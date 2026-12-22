@@ -20,6 +20,7 @@
 		{ href: '/services' as const, label: 'Services' },
 		{ href: '/drift' as const, label: 'Drift' },
 		{ href: '/quality' as const, label: 'Quality' },
+		{ href: '/snapshots' as const, label: 'Snapshots' },
 		{ href: '/changes' as const, label: 'Changes' }
 	];
 

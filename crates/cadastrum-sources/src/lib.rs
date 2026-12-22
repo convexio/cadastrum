@@ -129,8 +129,10 @@ mod tests {
     }
 
     #[test]
-    fn ldap_filter_escaping_and_ou_extraction() {
+    fn ldap_filter_escaping_nested_groups_and_ou_extraction() {
         assert_eq!(ldap::escape_ldap_filter("srv*(a\\b)"), "srv\\2a\\28a\\5cb\\29");
+        assert!(ldap::ad_nested_groups_filter("CN=app01,DC=example,DC=internal").contains("1.2.840.113556.1.4.1941"));
+        assert!(ldap::group_of_names_filter("CN=app01,DC=example,DC=internal").contains("groupOfNames"));
         assert_eq!(ldap::extract_ou_path("CN=app01,OU=Payments,OU=Prod,DC=example,DC=internal"), vec!["Prod", "Payments"]);
         let entry = ldap3::SearchEntry {
             dn: "CN=app01,OU=Payments,OU=Prod,DC=example,DC=internal".into(),
@@ -269,6 +271,28 @@ mod tests {
             )
             .route("/apis/apps/v1/statefulsets", get(|| async { Json(serde_json::json!({ "items": [] })) }))
             .route(
+                "/apis/networking.k8s.io/v1/ingresses",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "items": [{
+                            "metadata": {"name": "checkout-ing", "namespace": "payments"},
+                            "spec": {"rules": [{"host": "checkout.example.internal"}]}
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/apis/route.openshift.io/v1/routes",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "items": [{
+                            "metadata": {"name": "checkout-route", "namespace": "payments"},
+                            "spec": {"host": "pay.apps.example.internal", "to": {"name": "checkout"}}
+                        }]
+                    }))
+                }),
+            )
+            .route(
                 "/api/now/table/cmdb_ci_server",
                 get(|| async {
                     Json(serde_json::json!({
@@ -324,8 +348,13 @@ mod tests {
 
         let url = spawn_mock(app).await;
 
-        let ibx = fetch_source(&base_cfg("infoblox", SourceKind::Infoblox, url.clone()), None).await.unwrap();
+        let mut ibx_cfg = base_cfg("infoblox", SourceKind::Infoblox, url.clone());
+        ibx_cfg.options.insert("cidr_allowlist".into(), serde_json::json!(["10.10.0.0/16"]));
+        let ibx = fetch_source(&ibx_cfg, None).await.unwrap();
         assert_eq!(ibx.import.entities.len(), 1);
+        ibx_cfg.options.insert("cidr_allowlist".into(), serde_json::json!(["192.168.0.0/16"]));
+        let ibx_filtered = fetch_source(&ibx_cfg, None).await.unwrap();
+        assert_eq!(ibx_filtered.import.entities.len(), 0);
 
         let aap = fetch_source(&base_cfg("aap", SourceKind::Aap, url.clone()), None).await.unwrap();
         assert_eq!(aap.import.entities.len(), 1);
@@ -349,8 +378,9 @@ mod tests {
         assert_eq!(merged.rows.drifts[0].field_path, "cpu");
 
         let k8s = fetch_source(&base_cfg("k8s", SourceKind::K8s, url.clone()), None).await.unwrap();
-        assert_eq!(k8s.import.entities.len(), 4); // cluster + node + ns + deployment
+        assert_eq!(k8s.import.entities.len(), 6); // cluster + node + ns + deployment + ingress + route
         assert!(k8s.import.aliases.iter().any(|a| a.kind == "ip" && a.alias == "10.30.99.5"));
+        assert!(k8s.import.edges.iter().any(|e| e.kind == "routes_to"));
 
         let ucmdb = fetch_source(&base_cfg("ucmdb", SourceKind::Ucmdb, url.clone()), None).await.unwrap();
         assert_eq!(ucmdb.import.entities.len(), 1);

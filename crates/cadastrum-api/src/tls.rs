@@ -61,12 +61,32 @@ impl ReloadableTls {
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(interval);
             ticker.tick().await;
+            #[cfg(unix)]
+            let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
             loop {
-                ticker.tick().await;
+                #[cfg(unix)]
+                let trigger = if let Some(ref mut sig) = sighup {
+                    tokio::select! {
+                        _ = ticker.tick() => "poll",
+                        _ = sig.recv() => "sighup",
+                    }
+                } else {
+                    ticker.tick().await;
+                    "poll"
+                };
+                #[cfg(not(unix))]
+                let trigger = {
+                    ticker.tick().await;
+                    "poll"
+                };
                 match this.reload_if_changed(&metrics) {
-                    Ok(true) => tracing::info!("reloaded inbound TLS certificate material"),
-                    Ok(false) => {}
-                    Err(err) => tracing::warn!(error = %err, "TLS hot-reload failed; retaining active certificate"),
+                    Ok(true) => tracing::info!(trigger, "reloaded inbound TLS certificate material"),
+                    Ok(false) => {
+                        if trigger == "sighup" {
+                            tracing::info!("received SIGHUP; TLS certificates unchanged");
+                        }
+                    }
+                    Err(err) => tracing::warn!(trigger, error = %err, "TLS hot-reload failed; retaining active certificate"),
                 }
             }
         });

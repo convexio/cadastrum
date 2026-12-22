@@ -161,6 +161,76 @@ impl SourceConnector for K8sConnector {
             }
         }
 
+        // 4. Kubernetes Ingresses (optional if RBAC/endpoint available)
+        if let Ok(payload) = get_json(&client, cfg, &format!("{base_str}/apis/networking.k8s.io/v1/ingresses")).await {
+            for ing in items(&payload) {
+                let Some(name) = meta_name(ing) else { continue };
+                let ns = ing.pointer("/metadata/namespace").and_then(serde_json::Value::as_str).unwrap_or("default");
+                let id = format!("k8s:ingress:{cluster}:{ns}:{name}");
+                let ns_id = format!("k8s:ns:{cluster}:{ns}");
+                let mut attrs = labels_to_attrs(ing.pointer("/metadata/labels"));
+                attrs.insert("cluster".into(), cluster.to_owned());
+                attrs.insert("namespace".into(), ns.to_owned());
+                if let Some(rules) = ing.pointer("/spec/rules").and_then(serde_json::Value::as_array) {
+                    for rule in rules {
+                        if let Some(host) = rule.get("host").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) {
+                            import.aliases.push(AliasRecord { entity_id: id.clone(), alias: host.to_owned(), kind: "fqdn".into() });
+                        }
+                    }
+                }
+                import.edges.push(EdgeRecord { from_id: id.clone(), to_id: ns_id, kind: "routes_to".into(), attrs: BTreeMap::new() });
+                import.entities.push(EntityRecord {
+                    id,
+                    name: format!("{ns}/{name}"),
+                    class: Some("network".into()),
+                    r#type: Some("k8s_ingress".into()),
+                    subtype: Some("ingress".into()),
+                    state: EntityState::Present,
+                    grp: ns_owner.get(ns).cloned().flatten(),
+                    org_path: vec![cluster.to_owned(), ns.to_owned()],
+                    attrs,
+                    desired_spec: None,
+                    actual_result: None,
+                    observed_at: None,
+                });
+            }
+        }
+
+        // 5. OpenShift Routes (optional; silently skipped on non-OpenShift clusters)
+        if let Ok(payload) = get_json(&client, cfg, &format!("{base_str}/apis/route.openshift.io/v1/routes")).await {
+            for route in items(&payload) {
+                let Some(name) = meta_name(route) else { continue };
+                let ns = route.pointer("/metadata/namespace").and_then(serde_json::Value::as_str).unwrap_or("default");
+                let id = format!("k8s:route:{cluster}:{ns}:{name}");
+                let ns_id = format!("k8s:ns:{cluster}:{ns}");
+                let mut attrs = labels_to_attrs(route.pointer("/metadata/labels"));
+                attrs.insert("cluster".into(), cluster.to_owned());
+                attrs.insert("namespace".into(), ns.to_owned());
+                if let Some(host) = route.pointer("/spec/host").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) {
+                    attrs.insert("route_host".into(), host.to_owned());
+                    import.aliases.push(AliasRecord { entity_id: id.clone(), alias: host.to_owned(), kind: "fqdn".into() });
+                }
+                if let Some(target_svc) = route.pointer("/spec/to/name").and_then(serde_json::Value::as_str) {
+                    attrs.insert("target_service".into(), target_svc.to_owned());
+                }
+                import.edges.push(EdgeRecord { from_id: id.clone(), to_id: ns_id, kind: "routes_to".into(), attrs: BTreeMap::new() });
+                import.entities.push(EntityRecord {
+                    id,
+                    name: format!("{ns}/{name}"),
+                    class: Some("network".into()),
+                    r#type: Some("openshift_route".into()),
+                    subtype: Some("route".into()),
+                    state: EntityState::Present,
+                    grp: ns_owner.get(ns).cloned().flatten(),
+                    org_path: vec![cluster.to_owned(), ns.to_owned()],
+                    attrs,
+                    desired_spec: None,
+                    actual_result: None,
+                    observed_at: None,
+                });
+            }
+        }
+
         import.normalize();
         Ok(FetchOutput { import, next_cursor: None })
     }

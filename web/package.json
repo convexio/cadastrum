@@ -15,7 +15,9 @@
     "gen:api:check": "openapi-typescript ../docs/openapi.yaml --empty-objects-unknown -o /tmp/cadastrum-schema.d.ts && diff -u src/lib/api/schema.d.ts /tmp/cadastrum-schema.d.ts",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "lint": "eslint --concurrency=4 . --max-warnings 0",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "test:e2e:docker": "docker run --rm --init --ipc=host -u $(id -u):$(id -g) -e HOME=/tmp -v \"$PWD/..:/work\" --tmpfs /work/web/node_modules:exec,mode=1777 -w /work/web mcr.microsoft.com/playwright:v1.66.1-noble sh -c 'npm ci --no-audit --no-fund && npm run build && npx playwright test'"
   },
   "dependencies": {
     "@convexio/ui": "0.4.3",
@@ -25,11 +27,13 @@
     "tailwind-variants": "3.3.1"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^10.0.1",
     "@fontsource-variable/ibm-plex-sans": "5.3.1",
     "@fontsource-variable/jetbrains-mono": "5.3.1",
     "@ops/eslint-plugin-svelte": "0.1.1",
     "@ops/ui-invariants": "0.2.0",
+    "@playwright/test": "1.66.1",
     "@sveltejs/adapter-static": "4.0.1",
     "@sveltejs/kit": "3.5.3",
     "@sveltejs/vite-plugin-svelte": "7.3.3",

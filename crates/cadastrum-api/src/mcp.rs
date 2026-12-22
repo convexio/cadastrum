@@ -56,6 +56,44 @@ pub async fn handle_mcp(store: &Store, req: JsonRpcRequest) -> JsonRpcResponse {
                         }
                     },
                     {
+                        "name": "resolve_ip",
+                        "description": "Resolve an IPv4/IPv6 address to matching canonical entities, ownership, and services.",
+                        "inputSchema": {
+                            "type": "object",
+                            "required": ["ip"],
+                            "properties": { "ip": { "type": "string" } }
+                        }
+                    },
+                    {
+                        "name": "find_owner",
+                        "description": "Find the authoritative owner group, source provenance, and organizational path for an entity or hostname.",
+                        "inputSchema": {
+                            "type": "object",
+                            "required": ["query"],
+                            "properties": { "query": { "type": "string" } }
+                        }
+                    },
+                    {
+                        "name": "list_service_dependencies",
+                        "description": "List entities, child services, and topology edges supporting a named or ID-referenced service.",
+                        "inputSchema": {
+                            "type": "object",
+                            "required": ["service"],
+                            "properties": { "service": { "type": "string" } }
+                        }
+                    },
+                    {
+                        "name": "inspect_drift",
+                        "description": "Inspect active desired-vs-actual configuration drift findings (optionally filtered by entity_id).",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "entity_id": { "type": "string" },
+                                "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                            }
+                        }
+                    },
+                    {
                         "name": "get_entity_detail",
                         "description": "Inspect canonical entity attributes, source provenance, aliases, topology edges, services, and drift.",
                         "inputSchema": {
@@ -128,6 +166,83 @@ async fn call_tool(store: &Store, name: &str, args: &Value) -> Result<Value, Str
             };
             let (items, total) = store.list_entities(&filter).await.map_err(|e| e.to_string())?;
             Ok(json!({ "total": total, "items": items }))
+        }
+        "resolve_ip" => {
+            let ip = args.get("ip").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or("missing ip")?;
+            let Some((_, snap)) = store.load_active_snapshot().await.map_err(|e| e.to_string())? else {
+                return Err("no active snapshot".into());
+            };
+            let matches: Vec<Value> = snap
+                .rows
+                .aliases
+                .iter()
+                .filter(|((alias, _), kind)| kind.as_str() == "ip" && alias.eq_ignore_ascii_case(ip))
+                .filter_map(|((_, eid), _)| {
+                    let e = snap.rows.entities.get(eid)?;
+                    Some(json!({
+                        "entity_id": eid,
+                        "name": e.name,
+                        "class": e.class,
+                        "owner_group": e.owner_group,
+                        "org_path": e.org_path,
+                    }))
+                })
+                .collect();
+            Ok(json!({ "ip": ip, "ambiguous": matches.len() > 1, "matches": matches }))
+        }
+        "find_owner" => {
+            let query = args.get("query").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or("missing query")?;
+            let (items, _) =
+                store.list_entities(&EntityFilter { q: Some(query.to_owned()), limit: 10, ..Default::default() }).await.map_err(|e| e.to_string())?;
+            let owners: Vec<Value> = items
+                .into_iter()
+                .map(|e| {
+                    json!({
+                        "entity_id": e.id,
+                        "name": e.name,
+                        "owner_group": e.owner_group,
+                        "owner_group_source": e.owner_group_source,
+                        "org_path": e.org_path,
+                    })
+                })
+                .collect();
+            Ok(json!({ "query": query, "owners": owners }))
+        }
+        "list_service_dependencies" => {
+            let svc_query = args.get("service").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or("missing service")?;
+            let Some((_, snap)) = store.load_active_snapshot().await.map_err(|e| e.to_string())? else {
+                return Err("no active snapshot".into());
+            };
+            let needle = svc_query.to_lowercase();
+            let Some((sid, svc)) = snap.rows.services.iter().find(|(id, s)| id.to_lowercase() == needle || s.name.to_lowercase().contains(&needle)) else {
+                return Err(format!("service '{svc_query}' not found"));
+            };
+            let member_entities: Vec<&String> = snap.rows.entity_services.iter().filter(|(_, s)| s == sid).map(|(e, _)| e).collect();
+            let child_services: Vec<&String> =
+                snap.rows.services.iter().filter(|(_, s)| s.parent_id.as_deref() == Some(sid.as_str())).map(|(id, _)| id).collect();
+            let edges: Vec<Value> = snap
+                .rows
+                .edges
+                .iter()
+                .filter(|edge| member_entities.contains(&&edge.from_id) || member_entities.contains(&&edge.to_id))
+                .map(|edge| json!({ "from_id": edge.from_id, "to_id": edge.to_id, "kind": edge.kind, "source": edge.source }))
+                .collect();
+            Ok(json!({
+                "service_id": sid,
+                "name": svc.name,
+                "owner_group": svc.owner_group,
+                "criticality": svc.criticality,
+                "member_entities": member_entities,
+                "child_services": child_services,
+                "edges": edges,
+            }))
+        }
+        "inspect_drift" => {
+            let limit = args.get("limit").and_then(Value::as_i64).unwrap_or(100).clamp(1, 100);
+            let filter_eid = args.get("entity_id").and_then(Value::as_str);
+            let drifts: Vec<_> =
+                store.list_drifts(limit).await.map_err(|e| e.to_string())?.into_iter().filter(|d| filter_eid.is_none_or(|eid| d.entity_id == eid)).collect();
+            Ok(serde_json::to_value(drifts).map_err(|e| e.to_string())?)
         }
         "get_entity_detail" => {
             let eid = args.get("entity_id").and_then(Value::as_str).ok_or("missing entity_id")?;

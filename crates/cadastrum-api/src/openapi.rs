@@ -3,7 +3,27 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use utoipa::{OpenApi, ToSchema};
+use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{Modify, OpenApi, ToSchema};
+
+pub struct SecurityAddon;
+
+impl Modify for SecurityAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        if let Some(components) = openapi.components.as_mut() {
+            components.add_security_scheme(
+                "bearerAuth",
+                SecurityScheme::Http(
+                    HttpBuilder::new()
+                        .scheme(HttpAuthScheme::Bearer)
+                        .bearer_format("opaque")
+                        .description(Some("Scoped bearer token (`reader`, `ingester`, or `admin`)"))
+                        .build(),
+                ),
+            );
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct ProblemDetails {
@@ -26,6 +46,35 @@ pub struct ActiveSnapshotDto {
     pub counts: serde_json::Value,
     pub changes: serde_json::Value,
     pub report: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SnapshotSummaryDto {
+    pub id: String,
+    pub number: i64,
+    pub state: String,
+    pub activated_at: Option<String>,
+    pub counts: serde_json::Value,
+    pub changes: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct EntityDiffEntryDto {
+    pub entity_id: String,
+    pub name: String,
+    pub class: String,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SnapshotDiffDto {
+    pub from_number: i64,
+    pub to_number: i64,
+    pub added: Vec<EntityDiffEntryDto>,
+    pub removed: Vec<EntityDiffEntryDto>,
+    pub updated: Vec<EntityDiffEntryDto>,
+    pub drift_delta: i64,
+    pub quality_delta: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -193,10 +242,15 @@ pub struct IngestResponse {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Cadastrum API", version = "0.1.0", description = "Read-only operational entity and enrichment catalog API.", license(name = "Apache-2.0")),
+    servers((url = "https://cadastrum.example.internal", description = "Cadastrum API server")),
+    modifiers(&SecurityAddon),
+    security(("bearerAuth" = [])),
     paths(
         crate::healthz,
         crate::readyz,
         crate::get_active_snapshot,
+        crate::list_snapshots,
+        crate::diff_snapshots,
         crate::export_hosts,
         crate::export_excubio_snapshot,
         crate::list_entities,
@@ -219,6 +273,9 @@ pub struct IngestResponse {
         ProblemDetails,
         HealthResponse,
         ActiveSnapshotDto,
+        SnapshotSummaryDto,
+        EntityDiffEntryDto,
+        SnapshotDiffDto,
         EntityDto,
         EntityListResponse,
         AliasDto,

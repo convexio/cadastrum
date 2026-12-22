@@ -13,6 +13,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** Prune expired snapshots and change-log rows per retention policy. */
         post: operations["admin_prune"];
         delete?: never;
         options?: never;
@@ -29,6 +30,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** Trigger an immediate reconciliation and enrichment bundle publication. */
         post: operations["admin_reconcile"];
         delete?: never;
         options?: never;
@@ -45,6 +47,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** Trigger an immediate pull connector sync run. */
         post: operations["admin_sync"];
         delete?: never;
         options?: never;
@@ -59,6 +62,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** List recent entity change-log records. */
         get: operations["list_changes"];
         put?: never;
         post?: never;
@@ -75,6 +79,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** List desired-vs-actual configuration drifts in the active snapshot. */
         get: operations["list_drifts"];
         put?: never;
         post?: never;
@@ -91,6 +96,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** Download a compiled Vector enrichment bundle. */
         get: operations["get_enrichment_bundle"];
         put?: never;
         post?: never;
@@ -107,6 +113,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** Search and paginate entities in the active snapshot. */
         get: operations["list_entities"];
         put?: never;
         post?: never;
@@ -123,6 +130,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** Fetch full entity detail including provenance, edges, services, and drifts. */
         get: operations["get_entity"];
         put?: never;
         post?: never;
@@ -139,6 +147,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** Compute downstream blast radius for an entity. */
         get: operations["get_entity_blast_radius"];
         put?: never;
         post?: never;
@@ -155,6 +164,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** List recent source import runs. */
         get: operations["list_imports"];
         put?: never;
         post?: never;
@@ -173,6 +183,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** Push a source import payload and trigger reconciliation. */
         post: operations["ingest_source"];
         delete?: never;
         options?: never;
@@ -187,6 +198,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** List catalog data quality issues in the active snapshot. */
         get: operations["list_quality"];
         put?: never;
         post?: never;
@@ -203,7 +215,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** List business services in the active snapshot. */
         get: operations["list_services"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/snapshots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List recent catalog snapshots. */
+        get: operations["list_snapshots"];
         put?: never;
         post?: never;
         delete?: never;
@@ -219,6 +249,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** Return metadata for the currently active catalog snapshot. */
         get: operations["get_active_snapshot"];
         put?: never;
         post?: never;
@@ -235,6 +266,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** Export active snapshot graph and metadata for Excubio. */
         get: operations["export_excubio_snapshot"];
         put?: never;
         post?: never;
@@ -251,7 +283,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** Export active hosts for Strataplane inventory sync. */
         get: operations["export_hosts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/snapshots/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Diff entities, drifts, and quality issues between two snapshots. */
+        get: operations["diff_snapshots"];
         put?: never;
         post?: never;
         delete?: never;
@@ -267,6 +317,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** Resolve a configured monitoring target view. */
         get: operations["get_targets"];
         put?: never;
         post?: never;
@@ -285,6 +336,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** Rank probable upstream root causes for a set of impacted entities. */
         post: operations["post_probable_causes"];
         delete?: never;
         options?: never;
@@ -299,6 +351,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** Liveness probe. */
         get: operations["healthz"];
         put?: never;
         post?: never;
@@ -315,6 +368,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** Readiness probe checking PostgreSQL connectivity. */
         get: operations["readyz"];
         put?: never;
         post?: never;
@@ -384,6 +438,12 @@ export interface components {
             inbound_edges: components["schemas"]["EdgeDto"][];
             services: string[];
             drifts: components["schemas"]["DriftDto"][];
+        };
+        EntityDiffEntryDto: {
+            entity_id: string;
+            name: string;
+            class: string;
+            changed_fields: string[];
         };
         EntityDto: {
             id: string;
@@ -482,6 +542,28 @@ export interface components {
                 [key: string]: string;
             };
         };
+        SnapshotDiffDto: {
+            /** Format: int64 */
+            from_number: number;
+            /** Format: int64 */
+            to_number: number;
+            added: components["schemas"]["EntityDiffEntryDto"][];
+            removed: components["schemas"]["EntityDiffEntryDto"][];
+            updated: components["schemas"]["EntityDiffEntryDto"][];
+            /** Format: int64 */
+            drift_delta: number;
+            /** Format: int64 */
+            quality_delta: number;
+        };
+        SnapshotSummaryDto: {
+            id: string;
+            /** Format: int64 */
+            number: number;
+            state: string;
+            activated_at?: string | null;
+            counts: unknown;
+            changes: unknown;
+        };
         SourceSyncResult: {
             source: string;
             kind: string;
@@ -522,12 +604,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Number of pruned change-log rows */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
         };
@@ -541,12 +633,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Reconciliation outcome */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
         };
@@ -563,12 +665,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Pull connector sync run results */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["SyncRunResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
         };
@@ -585,6 +697,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Recent entity change log */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -593,6 +706,16 @@ export interface operations {
                     "application/json": components["schemas"]["ChangeDto"][];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal store error */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -615,6 +738,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Desired vs actual configuration drifts */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -623,6 +747,16 @@ export interface operations {
                     "application/json": components["schemas"]["DriftDto"][];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal store error */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -659,6 +793,16 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unknown enrichment bundle or no active snapshot */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -693,6 +837,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Paginated catalog entities */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -701,6 +846,16 @@ export interface operations {
                     "application/json": components["schemas"]["EntityListResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal store error */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -723,6 +878,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Entity detail with provenance, edges, and drifts */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -731,6 +887,16 @@ export interface operations {
                     "application/json": components["schemas"]["EntityDetailResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Entity not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -753,12 +919,31 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Computed downstream blast radius */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["BlastRadiusDto"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description No active snapshot */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
         };
@@ -775,6 +960,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Recent source import runs */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -783,6 +969,16 @@ export interface operations {
                     "application/json": components["schemas"]["ImportSummaryDto"][];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal store error */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -805,6 +1001,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Import accepted and reconciled */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -813,6 +1010,16 @@ export interface operations {
                     "application/json": components["schemas"]["IngestResponse"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Import rejected by blast-radius guard */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -835,6 +1042,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Catalog data quality issues */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -843,6 +1051,16 @@ export interface operations {
                     "application/json": components["schemas"]["QualityIssueDto"][];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal store error */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -867,6 +1085,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Catalog business services */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -875,6 +1094,57 @@ export interface operations {
                     "application/json": components["schemas"]["ServiceDto"][];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal store error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    list_snapshots: {
+        parameters: {
+            query?: {
+                /** @description Max snapshots to return */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recent snapshot history */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnapshotSummaryDto"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal store error */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -894,6 +1164,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Active catalog snapshot metadata */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -902,6 +1173,16 @@ export interface operations {
                     "application/json": components["schemas"]["ActiveSnapshotDto"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description No active snapshot */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -914,13 +1195,17 @@ export interface operations {
     };
     export_excubio_snapshot: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional format: json (default) or ndjson.zst */
+                format?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
+            /** @description Full active snapshot export for Excubio */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -929,6 +1214,23 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Not Modified */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description No active snapshot */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -941,19 +1243,91 @@ export interface operations {
     };
     export_hosts: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Comma-separated entity classes */
+                class?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
+            /** @description Host inventory export */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["HostExportDto"][];
+                };
+            };
+            /** @description Not Modified */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    diff_snapshots: {
+        parameters: {
+            query: {
+                /** @description Base snapshot sequence number */
+                from: number;
+                /** @description Target snapshot sequence number */
+                to: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Entity, drift, and quality diff between snapshots */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnapshotDiffDto"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Snapshot not found or expired */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Internal store error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
         };
@@ -970,6 +1344,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Resolved target view rows */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -978,6 +1353,23 @@ export interface operations {
                     "application/json": components["schemas"]["TargetDto"][];
                 };
             };
+            /** @description Not Modified */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unknown target view */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -1001,12 +1393,31 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Ranked probable upstream root causes */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ProbableCauseDto"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description No active snapshot */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
         };
@@ -1020,12 +1431,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Process is alive */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+            /** @description Malformed request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
         };
@@ -1039,6 +1460,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Database is reachable */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1047,6 +1469,16 @@ export interface operations {
                     "application/json": components["schemas"]["HealthResponse"];
                 };
             };
+            /** @description Malformed request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Database unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

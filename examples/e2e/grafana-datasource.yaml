@@ -1,0 +1,15 @@
+apiVersion: 1
+datasources:
+  - name: Cadastrum PostgreSQL
+    uid: cadastrum-pg
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: postgres:5432
+    user: postgres
+    secureJsonData:
+      password: cadastrum-e2e-password
+    jsonData:
+      database: cadastrum
+      sslmode: disable
+      postgresVersion: 1800
+    isDefault: true

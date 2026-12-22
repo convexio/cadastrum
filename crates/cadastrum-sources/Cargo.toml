@@ -11,6 +11,7 @@ rust-version.workspace = true
 async-trait.workspace = true
 cadastrum-core.workspace = true
 futures-util.workspace = true
+ipnet.workspace = true
 ldap3.workspace = true
 reqwest.workspace = true
 serde.workspace = true

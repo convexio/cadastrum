@@ -6,6 +6,7 @@
 	import { Button } from '@convexio/ui/button';
 	import { DataTable, type TableColumn } from '@convexio/ui/data-table';
 	import { api, type Schemas } from '#lib/api/client';
+	import TopologyNeighborhood from '#lib/components/TopologyNeighborhood.svelte';
 	import { formatCount, formatJsonCompact, formatOrgPath } from '#lib/format';
 
 	let detail = $state<Schemas['EntityDetailResponse'] | null>(null);
@@ -170,11 +171,17 @@
 			{/if}
 		</section>
 
-		<section class="space-y-2">
-			<h2 class="text-sm font-semibold">Topology Edges ({formatCount(allEdges.length)})</h2>
+		<section class="space-y-3">
+			<h2 class="text-sm font-semibold">Topology Neighborhood & Edges ({formatCount(allEdges.length)})</h2>
 			{#if allEdges.length === 0}
 				<p class="text-sm text-muted-foreground">No directed edges linked to this entity.</p>
 			{:else}
+				<TopologyNeighborhood
+					centerId={detail.entity.id}
+					centerName={detail.entity.name}
+					inbound={detail.inbound_edges}
+					outbound={detail.outbound_edges}
+				/>
 				<!-- eslint-disable-next-line ops-svelte/list-needs-toolbar-or-pagination -- single entity topology edges -->
 				<DataTable rows={allEdges} columns={edgeColumns} getRowId={(e) => `${e.from_id}:${e.kind}:${e.to_id}`} label="Topology edges" testid="edges-table">
 					{#snippet cell(row, col, text)}

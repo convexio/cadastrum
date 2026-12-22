@@ -36,6 +36,7 @@ tracing.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
 yaml_serde.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 rcgen.workspace = true
