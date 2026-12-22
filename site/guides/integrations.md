@@ -79,11 +79,21 @@ entity, alias, service, and topology graph model with **Excubio**:
 - **`GET /api/v1/snapshots/active/excubio`:** Streams active canonical
   entities, aliases, services, entity-service mappings, topology edges, and
   maintenance windows directly into Excubio's inventory loader.
-- **Topology analysis endpoints:** Cadastrum also exposes
-  `GET /api/v1/entities/{id}/blast-radius`,
-  `GET /api/v1/entities/{id}/subgraph`, and
-  `POST /api/v1/topology/probable-causes` for direct downstream impact and
-  probable upstream root-cause ranking.
+- Use `GET /api/v1/entities/{id}/blast-radius` to assess downstream impact
+  and `POST /api/v1/topology/probable-causes` to rank upstream causes.
+
+### Query a topology neighborhood
+
+Use [`GET /api/v1/entities/{id}/subgraph`](/api/get-entity-subgraph) to
+follow dependencies and dependents from a canonical entity ID. Set the
+`depth` query parameter to the number of hops to follow in each direction.
+It defaults to `2` and the server clamps it to `1..=4`. The alias
+`max_depth` applies only when `depth` is absent.
+
+The response includes up to 120 nodes, including the root, and the directed
+edges between them. A negative `hop` identifies a dependent, zero marks the
+root and a positive value identifies a dependency. If `truncated` is `true`,
+query a neighboring entity to explore beyond the cap.
 
 ## Obsigio & AI agents (read-only `/mcp`)
 

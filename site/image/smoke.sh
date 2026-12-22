@@ -40,12 +40,15 @@ expect() {
 expect /_health 200
 expect / 200
 expect /quickstart 200
+expect /explorer 200
 expect /connectors 200
 expect /reconciliation 200
 expect /enrichment 200
 expect /integrations 200
 expect /kubernetes 200
 expect /reference/architecture 200
+expect /reference/cli 200
+expect /reference/configuration 200
 expect /reference/roadmap 200
 expect /api/cadastrum-api 200
 expect /does-not-exist 404

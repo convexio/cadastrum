@@ -7,7 +7,7 @@ const sidebars: SidebarsConfig = {
 			type: 'category',
 			label: 'Get Started',
 			collapsed: false,
-			items: ['quickstart']
+			items: ['quickstart', 'explorer']
 		},
 		{
 			type: 'category',
