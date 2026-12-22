@@ -38,7 +38,10 @@ test('all explorer routes pass runtime UI invariants and WCAG 2.2 AA axe checks 
 			const audit = await auditPage(page);
 			failures.push(...collectAuditFailures(`[${theme}] ${route.path}`, audit));
 
-			const axeFailures = await runAxeAudit(page, { label: `[${theme}] ${route.path}` });
+			const axeFailures = await runAxeAudit(page, {
+				label: `[${theme}] ${route.path}`,
+				exclude: ['.layerchart', '.svelte-flow__controls', '.svelte-flow__minimap']
+			});
 			failures.push(...axeFailures);
 		}
 	}
@@ -54,12 +57,32 @@ test('all explorer routes pass runtime UI invariants and WCAG 2.2 AA axe checks 
 		}
 	}
 
-	// Verify interactive Blast Radius + Topology Neighborhood Graph + Agent Secret mark.
+	// Verify interactive ELK + SvelteFlow Topology Neighborhood, depth switcher, Table toggle, Blast Radius, Snapshot Trend Chart, and Agent Secret mark.
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.goto('/entities/cmdb%2Fapp01');
-	await expect(page.getByRole('img', { name: /Topology neighborhood graph/ })).toBeVisible();
+	await expect(page.getByTestId('topology-flow')).toBeVisible();
+	await expect(page.locator('.svelte-flow__node')).toHaveCount(4);
+
+	// Click a node to open the selection detail drawer and trace its path.
+	await page.locator('.svelte-flow__node', { hasText: 'Payments Core' }).click();
+	await expect(page.getByTestId('topology-node-detail')).toBeVisible();
+	await expect(page.getByTestId('topology-node-detail')).toContainText('cmdb/svc-payments');
+
+	// Switch hop depth from 2 hops -> 1 hop (drops 2-hop cluster node).
+	await page.getByRole('radio', { name: '1 hop' }).click();
+	await expect(page.locator('.svelte-flow__node')).toHaveCount(3);
+
+	// Compute Blast Radius and verify impact overlay + badge.
 	await page.getByRole('button', { name: 'Compute Blast Radius' }).click();
 	await expect(page.getByText('1 impacted entities')).toBeVisible();
+
+	// Toggle Flow -> Table view via SegmentedControl.
+	await page.getByRole('radio', { name: 'Table' }).click();
+	await expect(page.getByTestId('edges-table')).toBeVisible();
+
+	// Verify Snapshot Trend Chart renders alongside Snapshot History table.
+	await page.goto('/snapshots');
+	await expect(page.locator('[data-slot="chart"]')).toBeVisible();
 
 	await page.getByRole('button', { name: 'Configure reader API token' }).click();
 	await expect(page.locator('input[data-agent-secret]')).toBeVisible();

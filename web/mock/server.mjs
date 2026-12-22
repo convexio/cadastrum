@@ -27,12 +27,20 @@ const FIXTURES = {
 	},
 	snapshots: [
 		{
-			id: '01950000-0000-7000-8000-000000000002',
-			number: 2,
+			id: '01950000-0000-7000-8000-000000000003',
+			number: 3,
 			state: 'active',
 			activated_at: '2026-12-22T06:00:00Z',
-			counts: { entities: 2, services: 1, drifts: 1, quality_issues: 1 },
+			counts: { entities: 3, services: 1, drifts: 1, quality_issues: 1 },
 			changes: { created: 1, updated: 1, removed: 0 }
+		},
+		{
+			id: '01950000-0000-7000-8000-000000000002',
+			number: 2,
+			state: 'superseded',
+			activated_at: '2026-12-22T00:00:00Z',
+			counts: { entities: 2, services: 1, drifts: 2, quality_issues: 1 },
+			changes: { created: 1, updated: 0, removed: 0 }
 		},
 		{
 			id: '01950000-0000-7000-8000-000000000001',
@@ -156,10 +164,28 @@ const server = http.createServer((req, res) => {
 		const id = decodeURIComponent(p.slice('/api/v1/entities/'.length, -'/blast-radius'.length));
 		return sendJson(res, 200, {
 			root_entity_id: id,
-			affected_entities: ['cmdb/app01'],
+			affected_entities: ['cmdb/svc-payments'],
 			affected_services: ['cmdb/svc-payments'],
 			affected_org_paths: [['prod', 'payments']]
 		});
+	}
+	if (p.startsWith('/api/v1/entities/') && p.endsWith('/subgraph')) {
+		const id = decodeURIComponent(p.slice('/api/v1/entities/'.length, -'/subgraph'.length));
+		const depth = Number(url.searchParams.get('depth') || '2');
+		const nodes = [
+			{ id: 'cmdb/svc-payments', name: 'Payments Core', class: 'service', state: 'present', owner_group: 'team-payments', org_path: ['prod', 'payments'], hop: -1 },
+			{ id, name: 'app01.example.internal', class: 'host', state: 'present', owner_group: 'team-payments', org_path: ['prod', 'payments'], hop: 0 },
+			{ id: 'cmdb/hv01', name: 'hv01.example.internal', class: 'host', state: 'present', owner_group: 'team-platform', org_path: ['prod', 'platform'], hop: 1 }
+		];
+		const edges = [
+			{ from_id: 'cmdb/svc-payments', to_id: id, kind: 'depends_on', source: 'cmdb', attrs: { tier: 'critical' } },
+			{ from_id: id, to_id: 'cmdb/hv01', kind: 'runs_on', source: 'cmdb', attrs: { cluster: 'eu-central' } }
+		];
+		if (depth >= 2) {
+			nodes.push({ id: 'k8s/cluster-eu', name: 'eu-central-cluster', class: 'cluster', state: 'present', owner_group: 'team-platform', org_path: ['prod', 'platform'], hop: 2 });
+			edges.push({ from_id: 'cmdb/hv01', to_id: 'k8s/cluster-eu', kind: 'belongs_to', source: 'k8s', attrs: {} });
+		}
+		return sendJson(res, 200, { root_entity_id: id, depth, nodes, edges, truncated: false });
 	}
 	if (p.startsWith('/api/v1/entities/')) {
 		const id = decodeURIComponent(p.slice('/api/v1/entities/'.length));

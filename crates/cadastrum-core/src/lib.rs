@@ -17,7 +17,7 @@ pub use config::{
     AuthConfig, CadastrumConfig, ConfigError, DatabaseConfig, EnrichmentBundleConfig, EnrichmentFormat, ModelConfig, RetentionConfig, SecretRef, ServerConfig,
     SourceConfig, SourceKind, TargetViewConfig, TlsConfig,
 };
-pub use graph::{BlastRadius, ProbableCause, TopologyGraph};
+pub use graph::{BlastRadius, ProbableCause, SubgraphNode, TopologyGraph, TopologySubgraph};
 pub use merge::{
     DriftDiff, EdgeRow, EntityRecordProvenance, EntityRow, GuardError, MaintenanceRow, MergeError, MergedSnapshot, QualityIssue, QualityIssueKind, ServiceRow,
     SnapshotRows, SourceImport, SourceReport, evaluate_import_guards, evaluate_snapshot_guards, maintenance_id, merge, qualified,

@@ -35,7 +35,7 @@ use crate::metrics::{Metrics, SourceOutcomeLabels};
 use crate::openapi::{
     ActiveSnapshotDto, AliasDto, ApiDoc, BlastRadiusDto, ChangeDto, DriftDto, EdgeDto, EntityDetailResponse, EntityDiffEntryDto, EntityDto, EntityListResponse,
     HealthResponse, HostExportDto, ImportSummaryDto, IngestResponse, ProbableCauseDto, ProbableCausesRequest, ProblemDetails, ProvenanceRecordDto,
-    QualityIssueDto, ServiceDto, SnapshotDiffDto, SnapshotSummaryDto, TargetDto,
+    QualityIssueDto, ServiceDto, SnapshotDiffDto, SnapshotSummaryDto, SubgraphDto, SubgraphNodeDto, TargetDto,
 };
 use crate::tls::ReloadableTls;
 
@@ -455,10 +455,11 @@ pub async fn list_entities(State(state): State<AppState>, headers: HeaderMap, Qu
 #[derive(Debug, Deserialize)]
 pub struct DepthQuery {
     pub max_depth: Option<usize>,
+    pub depth: Option<usize>,
 }
 
 /// Entity IDs are source-qualified (`source/ref`), so we dispatch `/api/v1/entities/{*id}`
-/// and peel off the `/blast-radius` suffix when present.
+/// and peel off the `/blast-radius` or `/subgraph` suffix when present.
 async fn get_entity_or_blast_radius(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -467,6 +468,9 @@ async fn get_entity_or_blast_radius(
 ) -> Response {
     if let Some(eid) = raw_id.strip_suffix("/blast-radius") {
         return get_entity_blast_radius(State(state), headers, AxumPath(eid.to_owned()), Query(q)).await;
+    }
+    if let Some(eid) = raw_id.strip_suffix("/subgraph") {
+        return get_entity_subgraph(State(state), headers, AxumPath(eid.to_owned()), Query(q)).await;
     }
     get_entity(State(state), headers, AxumPath(raw_id)).await
 }
@@ -558,6 +562,75 @@ pub async fn get_entity_blast_radius(
                 affected_org_paths: br.affected_org_paths,
             })
             .into_response()
+        }
+        Ok(None) => problem(StatusCode::NOT_FOUND, "No Active Snapshot", "no catalog snapshot has been activated yet"),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+/// Return a bounded multi-hop neighborhood subgraph centered on an entity.
+#[utoipa::path(
+    get,
+    path = "/api/v1/entities/{id}/subgraph",
+    tag = "Topology",
+    params(
+        ("id" = String, Path, description = "Canonical entity ID"),
+        ("depth" = Option<usize>, Query, description = "Hop depth (1..=4, default 2)"),
+    ),
+    responses(
+        (status = 200, description = "Multi-hop neighborhood subgraph", body = SubgraphDto),
+        (status = 401, description = "Unauthorized", body = ProblemDetails),
+        (status = 404, description = "Entity or active snapshot not found", body = ProblemDetails)
+    )
+)]
+pub async fn get_entity_subgraph(State(state): State<AppState>, headers: HeaderMap, AxumPath(id): AxumPath<String>, Query(q): Query<DepthQuery>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    let depth = q.depth.or(q.max_depth).unwrap_or(2).clamp(1, 4);
+    match state.store.load_active_snapshot().await {
+        Ok(Some((_, snap))) => {
+            if !snap.rows.entities.contains_key(&id) {
+                return problem(StatusCode::NOT_FOUND, "Not Found", format!("entity '{id}' not found"));
+            }
+            let g = TopologyGraph::from_snapshot(&snap.rows);
+            let sg = g.subgraph(&id, depth, 120);
+            let node_ids: std::collections::BTreeSet<&str> = sg.nodes.iter().map(|n| n.entity_id.as_str()).collect();
+            let nodes: Vec<SubgraphNodeDto> = sg
+                .nodes
+                .iter()
+                .map(|n| {
+                    if let Some(ent) = snap.rows.entities.get(&n.entity_id) {
+                        SubgraphNodeDto {
+                            id: n.entity_id.clone(),
+                            name: ent.name.clone(),
+                            class: ent.class.clone(),
+                            state: ent.state.as_str().to_owned(),
+                            owner_group: ent.owner_group.clone(),
+                            org_path: ent.org_path.clone(),
+                            hop: n.hop,
+                        }
+                    } else {
+                        SubgraphNodeDto {
+                            id: n.entity_id.clone(),
+                            name: n.entity_id.clone(),
+                            class: "unknown".into(),
+                            state: "present".into(),
+                            owner_group: None,
+                            org_path: vec![],
+                            hop: n.hop,
+                        }
+                    }
+                })
+                .collect();
+            let edges: Vec<EdgeDto> = snap
+                .rows
+                .edges
+                .iter()
+                .filter(|e| node_ids.contains(e.from_id.as_str()) && node_ids.contains(e.to_id.as_str()))
+                .map(|e| EdgeDto { from_id: e.from_id.clone(), to_id: e.to_id.clone(), kind: e.kind.clone(), source: e.source.clone(), attrs: e.attrs.clone() })
+                .collect();
+            Json(SubgraphDto { root_entity_id: sg.root_entity_id, depth: sg.depth, nodes, edges, truncated: sg.truncated }).into_response()
         }
         Ok(None) => problem(StatusCode::NOT_FOUND, "No Active Snapshot", "no catalog snapshot has been activated yet"),
         Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
@@ -1069,6 +1142,18 @@ mod tests {
         let diff_bytes = axum::body::to_bytes(r_diff.into_body(), 1 << 20).await.unwrap();
         let diff_json: serde_json::Value = serde_json::from_slice(&diff_bytes).unwrap();
         assert_eq!(diff_json["added"].as_array().unwrap().len(), 1);
+
+        // Verify multi-hop subgraph endpoint.
+        let r_sg = app
+            .clone()
+            .oneshot(Request::get("/api/v1/entities/cmdb/h1/subgraph?depth=2").header("authorization", "Bearer read-key").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r_sg.status(), StatusCode::OK);
+        let sg_bytes = axum::body::to_bytes(r_sg.into_body(), 1 << 20).await.unwrap();
+        let sg_json: serde_json::Value = serde_json::from_slice(&sg_bytes).unwrap();
+        assert_eq!(sg_json["root_entity_id"], "cmdb/h1");
+        assert_eq!(sg_json["nodes"].as_array().unwrap().len(), 1);
 
         // Verify read-only MCP tool calls (lookup_entity + resolve_ip).
         for (tool, args) in [

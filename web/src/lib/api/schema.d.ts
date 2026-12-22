@@ -157,6 +157,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/entities/{id}/subgraph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Return a bounded multi-hop neighborhood subgraph centered on an entity. */
+        get: operations["get_entity_subgraph"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/imports": {
         parameters: {
             query?: never;
@@ -572,6 +589,23 @@ export interface components {
             entities?: number | null;
             error?: string | null;
         };
+        SubgraphDto: {
+            root_entity_id: string;
+            depth: number;
+            nodes: components["schemas"]["SubgraphNodeDto"][];
+            edges: components["schemas"]["EdgeDto"][];
+            truncated: boolean;
+        };
+        SubgraphNodeDto: {
+            id: string;
+            name: string;
+            class: string;
+            state: string;
+            owner_group?: string | null;
+            org_path: string[];
+            /** Format: int32 */
+            hop: number;
+        };
         SyncRunResponse: {
             sources: components["schemas"]["SourceSyncResult"][];
             reconciled: boolean;
@@ -938,6 +972,50 @@ export interface operations {
                 };
             };
             /** @description No active snapshot */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    get_entity_subgraph: {
+        parameters: {
+            query?: {
+                /** @description Hop depth (1..=4, default 2) */
+                depth?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Canonical entity ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Multi-hop neighborhood subgraph */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubgraphDto"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Entity or active snapshot not found */
             404: {
                 headers: {
                     [name: string]: unknown;

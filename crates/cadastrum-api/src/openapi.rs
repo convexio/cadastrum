@@ -199,6 +199,26 @@ pub struct BlastRadiusDto {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SubgraphNodeDto {
+    pub id: String,
+    pub name: String,
+    pub class: String,
+    pub state: String,
+    pub owner_group: Option<String>,
+    pub org_path: Vec<String>,
+    pub hop: i32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SubgraphDto {
+    pub root_entity_id: String,
+    pub depth: usize,
+    pub nodes: Vec<SubgraphNodeDto>,
+    pub edges: Vec<EdgeDto>,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct ProbableCausesRequest {
     pub entity_ids: Vec<String>,
     pub max_depth: Option<usize>,
@@ -256,6 +276,7 @@ pub struct IngestResponse {
         crate::list_entities,
         crate::get_entity,
         crate::get_entity_blast_radius,
+        crate::get_entity_subgraph,
         crate::post_probable_causes,
         crate::list_services,
         crate::get_targets,
@@ -288,6 +309,8 @@ pub struct IngestResponse {
         ChangeDto,
         ImportSummaryDto,
         BlastRadiusDto,
+        SubgraphNodeDto,
+        SubgraphDto,
         ProbableCausesRequest,
         ProbableCauseDto,
         HostExportDto,

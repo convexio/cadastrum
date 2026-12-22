@@ -5,6 +5,7 @@
 	import { Button } from '@convexio/ui/button';
 	import { DataTable, type TableColumn } from '@convexio/ui/data-table';
 	import { api, type Schemas } from '#lib/api/client';
+	import SnapshotTrendChart from '#lib/components/SnapshotTrendChart.svelte';
 	import { formatCount, formatTimestamp } from '#lib/format';
 
 	let snapshots = $state<Schemas['SnapshotSummaryDto'][]>([]);
@@ -199,6 +200,8 @@
 			{/if}
 		</section>
 	{/if}
+
+	<SnapshotTrendChart {snapshots} />
 
 	<section class="space-y-2">
 		<h2 class="text-sm font-semibold">Snapshot History</h2>
