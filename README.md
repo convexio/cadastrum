@@ -1,27 +1,33 @@
 # Cadastrum
 
-**Cadastrum** is an Apache-2.0 open-source **read-only operational entity and enrichment catalog** backed by PostgreSQL.
+**Cadastrum** is an Apache-2.0 open-source, read-only operational entity and enrichment catalog backed by PostgreSQL 18.
 
-It continuously ingests infrastructure, directory, IPAM, orchestration, Kubernetes, and ITSM inventory from existing systems of record, reconciles multi-source observations into deterministic canonical entities and relationships, and publishes clean, versioned consumer views for observability, telemetry pipelines, and incident correlation.
+[Documentation](https://docs.cadastrum.dev/) · [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md)
 
-> **Status:** Repository scaffolded (active implementation planned for H2 2027).
+The reconciliation engine combines inventory from ten read-only connectors and custom imports into versioned snapshots. Query the catalog through the `catalog_v1` SQL views, HTTP API, embedded explorer, or read-only `/mcp` endpoint. Use the CLI to run imports or export lookup bundles from the enrichment compiler.
+
+The repository includes a Helm chart, Grafana dashboards, and a Docker Compose end-to-end test suite.
 
 ## Design Principles
 
 - **Read-only operational catalog, not a writable CMDB:** Upstream systems of record (ITSM/CMDB, directories, IPAM, Kubernetes, Git, automation controllers) remain authoritative. Cadastrum reconciles, tracks provenance and desired-vs-actual drift, and surfaces data-quality ambiguities instead of replacing ITIL workflows.
-- **Deterministic identity reconciliation:** Exact identity keys (`fqdn`, `serial`, `vm-uuid`, `ref`), explicit per-attribute source precedence, placeholder rejection, ambiguity quarantine, immutable numbered snapshots, and blast-radius guards (`min_entities`, `max_change`).
+- **Deterministic identity reconciliation:** Exact identity keys (`fqdn`, `serial`, `vm-uuid`, `ref`), explicit per-attribute source precedence, placeholder rejection, ambiguity quarantine, immutable numbered snapshots, and blast-radius guards (`min_entities`, `max_change_pct`).
 - **PostgreSQL-native:** Exposes versioned read-only SQL views (`catalog_v1.*`) directly on PostgreSQL so Grafana and BI tools query it natively without bespoke datasource plugins.
 - **Pipeline-ready enrichment artifacts:** Compiles schema-validated, checksummed, TTL-bounded enrichment bundles (CSV, JSON, OCI) for telemetry pipelines (Vector, Logstash, OpenTelemetry Collector, Alloy).
-- **First-class ecosystem interfaces:** Designed to feed fleet control planes (such as **Strataplane**), deterministic event-correlation engines (such as **Excubio**), and read-only grounded agent tooling (such as **Obsigio**), while remaining completely useful standalone.
 
-## Planned Connectors & Consumer Surfaces
+## Connectors & Consumer Interfaces
 
-- **Cyclic pull connectors & push API:** SQL (`mssql`, `postgres`), LDAP / Active Directory, Infoblox WAPI, Kubernetes / OpenShift, Ansible Automation Platform (AAP), ServiceNow, UCMDB, NetBox, Foreman, and a generic HTTP/CLI push API for custom sources.
-- **Consumers:**
-  - Read-only `catalog_v1` PostgreSQL views for Grafana and SQL consumers
-  - Versioned enrichment artifacts (CSV / JSON / OCI) for log and metric pipelines
-  - Snapshot and topology APIs for fleet configuration and event correlation
-  - Lightweight read-only explorer UI for entity lineage, source precedence, conflicts, and drift
+The ten read-only pull connectors cover SQL (`sql` for PostgreSQL and SQL Server), LDAP / Active Directory (`ldap`), Infoblox WAPI (`infoblox`), Ansible Automation Platform (`aap`), Kubernetes / OpenShift (`k8s`), ServiceNow (`servicenow`), UCMDB (`ucmdb`), NetBox (`netbox`), Foreman (`foreman`), and Strataplane (`strataplane`).
+
+Custom sources can submit imports through the HTTP API or `cadastrum push`.
+
+### Consumers
+
+- Read-only `catalog_v1` PostgreSQL views for Grafana and SQL consumers
+- Versioned enrichment artifacts (CSV / JSON / OCI) for log and metric pipelines
+- Snapshot and topology APIs for fleet configuration and event correlation
+- Read-only explorer for entity lineage, source precedence, conflicts, and drift
+- Read-only `/mcp` tools for entity and dependency queries
 
 ## License
 
