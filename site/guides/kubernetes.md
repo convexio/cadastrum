@@ -48,7 +48,7 @@ Create a `values-prod.yaml` referencing `existingSecret`, your `[model]`
 precedence and guards, and your `[[sources]]` and `[[enrichment]]` definitions:
 
 ```yaml
-replicaCount: 2
+replicaCount: 1
 
 existingSecret: cadastrum-secrets
 
@@ -88,15 +88,35 @@ networkPolicy:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: database
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cadastrum
       ports:
         - protocol: TCP
           port: 5432
 ```
 
-When running multiple replicas (`replicaCount > 1`), Cadastrum uses PostgreSQL
-distributed lease locks so only one replica executes each cyclic sync and
-reconciliation at a time while all replicas serve read traffic.
+The chart's NetworkPolicy restricts both ingress and egress. This example
+allows DNS to pods labeled `k8s-app: kube-dns` in `kube-system` and PostgreSQL
+on port 5432 in `cadastrum`, the namespace of `postgres.cadastrum.svc`.
+Adjust the DNS rule for your cluster and add an egress rule for each pull
+source's destination and port.
+
+Use one replica for sync-heavy deployments until Cadastrum supports leader
+election. Each replica runs its own scheduler and polls every enabled pull
+source. A transaction-scoped PostgreSQL advisory lock serializes only import
+writes and merges. Matching content hashes let Cadastrum skip storing and
+merging unchanged imports, but each replica still fetches them.
 
 ## 3. Install or upgrade
 
@@ -111,7 +131,7 @@ helm upgrade --install cadastrum ./charts/cadastrum \
 
 Cadastrum supports TLS 1.3 with hybrid post-quantum key exchange
 (`X25519MLKEM768`) and automatic live certificate reload without pod restarts.
-Mount a TLS Secret containing `tls.crt`, `tls.key`, and optional `ca.crt`:
+Mount a TLS Secret containing `tls.crt` and `tls.key` for server TLS.
 
 ```yaml
 tls:
@@ -126,17 +146,37 @@ Then enable `[server.tls]` inside `config`:
 [server.tls]
 cert_path = "/etc/cadastrum/tls/tls.crt"
 key_path = "/etc/cadastrum/tls/tls.key"
-client_ca_path = "/etc/cadastrum/tls/ca.crt"
 reload_interval_seconds = 60
 ```
+
+Setting `client_ca_path` enables mutual TLS on **every connection**. The
+`/healthz` and `/readyz` probes and the Prometheus scrape of `/metrics` must
+also present a trusted client certificate. There is no unauthenticated
+fallback. The chart's default probes and ServiceMonitor do not send client
+certificates. Omit `client_ca_path` until all clients can present them.
 
 ## OpenShift Route & observability
 
 - **Probes:** Liveness checks `GET /healthz`; readiness checks `GET /readyz`
   (verifying PostgreSQL connectivity).
-- **Prometheus metrics:** Exposed at `GET /metrics`. Enable
-  `serviceMonitor.enabled: true` and `prometheusRule.enabled: true` to scrape
-  sync failures, snapshot age, rejected guard runs, and enrichment bundle
-  staleness.
 - **OpenShift Route:** Set `route.enabled: true` and `route.host` to render an
   edge-terminated (or reencrypt) OpenShift `Route` with HTTP-to-HTTPS redirect.
+
+### Prometheus metrics and alerts
+
+Set `serviceMonitor.enabled: true` to configure scraping of `GET /metrics`.
+Cadastrum registers ten metric families. Counter samples use the `_total`
+suffix, for example `cadastrum_source_sync_total`.
+
+**Counters** — `cadastrum_imports`, `cadastrum_source_sync`,
+`cadastrum_snapshots_activated`, `cadastrum_snapshots_rejected`, and
+`cadastrum_tls_reloads`
+
+**Histogram** — `cadastrum_source_sync_duration_seconds`
+
+**Gauges** — `cadastrum_active_snapshot_number`, `cadastrum_active_entities`,
+`cadastrum_active_drifts`, and `cadastrum_active_quality_issues`
+
+Set `prometheusRule.enabled: true` to install the chart's three alerts,
+`CadastrumSnapshotRejected`, `CadastrumSourceSyncErrors`, and
+`CadastrumActiveDriftsHigh`.

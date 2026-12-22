@@ -29,21 +29,21 @@ aliases, entity-service mappings, and maintenance windows.
 
 ## Security & safety controls
 
-Every pull connector enforces strict operational guardrails by default:
-
-- **Fail-closed secret references:** Credentials never belong inline in
-  committed TOML. Use `file:///run/secrets/...` or `${ENV_VAR}`. Startup and
-  `cadastrum check-config --resolve-secrets` fail closed if a secret is missing
-  or empty.
-- **Egress host pinning (`allowed_hosts`):** Each `[[sources]]` entry restricts
-  outbound network connections to explicitly listed hostnames, preventing
-  accidental redirects or SSRF to unintended internal targets.
-- **Read-only execution:** SQL connectors execute inside read-only transactions
-  and enforce `max_rows` limits; HTTP connectors cap pagination and response
-  sizes.
-- **Content-hash deduplication:** Every normalized `Import` is archived as
-  zstd-compressed NDJSON with a SHA-256 `content_hash`. Unchanged imports skip
-  redundant storage and reconciliation.
+- **Secret references** — Use `file:///run/secrets/...` or `${ENV_VAR}` to
+  keep credentials out of committed TOML. Only
+  `cadastrum check-config --resolve-secrets -c /etc/cadastrum/cadastrum.toml`
+  checks source secrets up front. At startup, `cadastrum serve` resolves only
+  `database.url` and the `[auth]` tokens. A missing source secret results in a
+  failed import when the connector fetches data.
+- **Egress host pinning** — Set `allowed_hosts` on every pull source to list
+  the permitted hostnames. This check is opt-in. An omitted or empty list
+  allows any host.
+- **Read-only execution** — SQL connectors execute inside read-only transactions
+  and enforce `max_rows` limits. Most HTTP connectors cap the number of pages
+  they fetch.
+- **Content-hash deduplication** — Cadastrum compares the SHA-256
+  `content_hash` of each normalized `Import` with the last accepted import
+  for that source. A match skips rearchiving and reconciliation.
 
 ## Example connector configuration
 
