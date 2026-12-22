@@ -1,23 +1,23 @@
 //! Cadastrum CLI and server binary following the Convexio CLI contract.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use cadastrum_api::auth::AuthState;
 use cadastrum_api::metrics::Metrics;
 use cadastrum_api::{AppState, reconcile_and_publish, serve};
-use cadastrum_core::{CadastrumConfig, Import, ReconcileModel, SourceImport, merge};
+use cadastrum_core::{CadastrumConfig, EnrichmentFormat, Import, ReconcileModel, SourceImport, merge};
 use cadastrum_enrich::{compile_bundle, write_atomic};
 use cadastrum_sources::fetch_source;
-use cadastrum_store::Store;
+use cadastrum_store::{MergeOutcome, Store};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use jiff::Timestamp;
 use tracing_subscriber::EnvFilter;
 
-#[derive(Copy, Clone, Debug, ValueEnum)]
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
 enum OutputFormat {
     Table,
     Json,
@@ -207,7 +207,7 @@ async fn run(cli: Cli) -> Result<(), (u8, String)> {
             let db_url = cfg.database.url.resolve("database.url").map_err(|e| (3, e.to_string()))?;
             let store = Store::connect(&db_url, cfg.database.max_connections).await.map_err(|e| (1, e.to_string()))?;
             store.migrate().await.map_err(|e| (1, e.to_string()))?;
-            println!("migrations applied");
+            println!("{}", format_migrate_output(cli.output));
             Ok(())
         }
         Action::Sync { config, source } => {
@@ -243,7 +243,7 @@ async fn run(cli: Cli) -> Result<(), (u8, String)> {
                 }
             }
             let merge_out = reconcile_and_publish(&state).await.map_err(|e| (1, e))?;
-            println!("{}", serde_json::to_string_pretty(&merge_out).unwrap());
+            println!("{}", format_sync_output(cli.output, &merge_out));
             Ok(())
         }
         Action::Push { server, source, file, token_file } => {
@@ -268,7 +268,7 @@ async fn run(cli: Cli) -> Result<(), (u8, String)> {
                 let code = if status.as_u16() == 422 || status.as_u16() == 409 { 3 } else { 1 };
                 return Err((code, format!("HTTP {}: {body}", status.as_u16())));
             }
-            println!("{body}");
+            println!("{}", format_push_output(cli.output, &body));
             Ok(())
         }
         Action::ExportEnrichment { config, bundle, out } => {
@@ -284,13 +284,24 @@ async fn run(cli: Cli) -> Result<(), (u8, String)> {
             let compiled = compile_bundle(bcfg, meta.number, &snap, &generated_at.to_string(), &exp.to_string()).map_err(|e| (3, e.to_string()))?;
             if let Some(target) = out.or_else(|| bcfg.output_path.as_ref().map(PathBuf::from)) {
                 let written = write_atomic(&compiled, &target).map_err(|e| (1, e.to_string()))?;
-                println!(
-                    "{}",
-                    serde_json::json!({ "bundle": compiled.name, "sha256": compiled.sha256, "entries": compiled.entry_count, "written": written, "path": target })
-                );
+                println!("{}", format_export_written_output(cli.output, &compiled.name, &compiled.sha256, compiled.entry_count, written, &target));
             } else {
                 let text = String::from_utf8_lossy(&compiled.bytes);
-                print!("{text}");
+                if matches!(cli.output, OutputFormat::Json) && compiled.format != EnrichmentFormat::JsonV1 {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "bundle": compiled.name,
+                            "format": compiled.format,
+                            "sha256": compiled.sha256,
+                            "entries": compiled.entry_count,
+                            "content": text,
+                        }))
+                        .unwrap()
+                    );
+                } else {
+                    print!("{text}");
+                }
             }
             Ok(())
         }
@@ -330,4 +341,132 @@ fn resolve_cli_token(token_file: Option<PathBuf>) -> Result<Option<String>, (u8,
         return Ok(Some(tok));
     }
     Ok(None)
+}
+
+fn format_migrate_output(output: OutputFormat) -> String {
+    match output {
+        OutputFormat::Json => serde_json::to_string_pretty(&serde_json::json!({
+            "status": "ok",
+            "migrations_applied": true,
+        }))
+        .unwrap(),
+        OutputFormat::Table => "migrations applied".to_owned(),
+    }
+}
+
+fn format_sync_output(output: OutputFormat, merge_out: &MergeOutcome) -> String {
+    match output {
+        OutputFormat::Json => serde_json::to_string_pretty(merge_out).unwrap(),
+        OutputFormat::Table => match merge_out {
+            MergeOutcome::Activated { snapshot_id, number, entity_count } => {
+                format!("activated snapshot #{number} ({snapshot_id}, entities={entity_count})")
+            }
+            MergeOutcome::Unchanged { active_number } => format!("unchanged (active snapshot #{active_number})"),
+            MergeOutcome::Rejected { snapshot_id, reason } => format!("rejected snapshot {snapshot_id}: {reason}"),
+        },
+    }
+}
+
+fn format_push_output(output: OutputFormat, body: &str) -> String {
+    match output {
+        OutputFormat::Json => {
+            if serde_json::from_str::<serde_json::Value>(body).is_ok() {
+                body.to_owned()
+            } else {
+                serde_json::to_string_pretty(&serde_json::json!({ "status": "ok", "body": body })).unwrap()
+            }
+        }
+        OutputFormat::Table => {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(body)
+                && let (Some(imp), Some(merge)) = (val.get("import"), val.get("merge"))
+            {
+                let imp_summary = imp.as_object().and_then(|m| m.keys().next()).map(String::as_str).unwrap_or("ok");
+                let merge_summary = merge.as_object().and_then(|m| m.keys().next()).map(String::as_str).unwrap_or("ok");
+                return format!("ok: import={imp_summary} merge={merge_summary}");
+            }
+            body.to_owned()
+        }
+    }
+}
+
+fn format_export_written_output(output: OutputFormat, name: &str, sha256: &str, entries: usize, written: bool, path: &Path) -> String {
+    match output {
+        OutputFormat::Json => serde_json::to_string_pretty(&serde_json::json!({
+            "bundle": name,
+            "sha256": sha256,
+            "entries": entries,
+            "written": written,
+            "path": path,
+        }))
+        .unwrap(),
+        OutputFormat::Table => format!("bundle={name} entries={entries} written={written} sha256={sha256} path={}", path.display()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrate_output_respects_format() {
+        assert_eq!(format_migrate_output(OutputFormat::Table), "migrations applied");
+
+        let json_str = format_migrate_output(OutputFormat::Json);
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).expect("valid migrate JSON");
+        assert_eq!(parsed, serde_json::json!({ "status": "ok", "migrations_applied": true }));
+    }
+
+    #[test]
+    fn cli_parses_global_output_json_on_migrate() {
+        for args in [
+            vec!["cadastrum", "-o", "json", "migrate", "-c", "cadastrum.toml"],
+            vec!["cadastrum", "migrate", "-c", "cadastrum.toml", "-o", "json"],
+            vec!["cadastrum", "migrate", "-c", "cadastrum.toml", "--output", "json"],
+        ] {
+            let cli = Cli::try_parse_from(args).expect("parse migrate with -o json");
+            assert_eq!(cli.output, OutputFormat::Json);
+            assert!(matches!(cli.command, Action::Migrate { .. }));
+        }
+    }
+
+    #[test]
+    fn sync_output_respects_format() {
+        let outcome = MergeOutcome::Unchanged { active_number: 42 };
+        assert_eq!(format_sync_output(OutputFormat::Table, &outcome), "unchanged (active snapshot #42)");
+
+        let json_str = format_sync_output(OutputFormat::Json, &outcome);
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).expect("valid sync JSON");
+        assert_eq!(parsed["unchanged"]["active_number"], 42);
+    }
+
+    #[test]
+    fn push_output_respects_format() {
+        let raw = r#"{"import":{"accepted":{"import_id":"1"}},"merge":{"unchanged":{"active_number":3}}}"#;
+        assert_eq!(format_push_output(OutputFormat::Json, raw), raw);
+        assert_eq!(format_push_output(OutputFormat::Table, raw), "ok: import=accepted merge=unchanged");
+
+        let wrapped = format_push_output(OutputFormat::Json, "accepted");
+        let parsed: serde_json::Value = serde_json::from_str(&wrapped).expect("valid fallback push JSON");
+        assert_eq!(parsed, serde_json::json!({ "status": "ok", "body": "accepted" }));
+    }
+
+    #[test]
+    fn export_written_output_respects_format() {
+        let path = Path::new("/tmp/bundle.csv");
+        let table = format_export_written_output(OutputFormat::Table, "hosts", "abc123", 10, true, path);
+        assert_eq!(table, "bundle=hosts entries=10 written=true sha256=abc123 path=/tmp/bundle.csv");
+
+        let json_str = format_export_written_output(OutputFormat::Json, "hosts", "abc123", 10, true, path);
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).expect("valid export JSON");
+        assert_eq!(
+            parsed,
+            serde_json::json!({
+                "bundle": "hosts",
+                "sha256": "abc123",
+                "entries": 10,
+                "written": true,
+                "path": "/tmp/bundle.csv",
+            })
+        );
+    }
 }
