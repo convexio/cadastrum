@@ -11,11 +11,17 @@ description = "Run full local CI parity checks"
 depends = ["check:docs", "lint", "test"]
 
 [tasks."check:docs"]
-description = "Validate documentation, public hygiene, and whitespace"
+description = "Validate documentation, public hygiene, whitespace, and docs site build/typecheck"
 run = [
   "git diff --check",
   "bash scripts/check-public-hygiene.sh",
+  "npm --prefix site run typecheck",
+  "npm --prefix site run build",
 ]
+
+[tasks.docs]
+description = "Generate API reference pages and build the Docusaurus documentation site"
+run = "npm --prefix site run build"
 
 [tasks.lint]
 description = "Format, clippy, supply-chain, web lint, and hook validation"

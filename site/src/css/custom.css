@@ -1,0 +1,148 @@
+@import '../../../branding/palette.css';
+@import '@fontsource-variable/ibm-plex-sans';
+
+:root {
+	--cad-docs-background: var(--cad-background);
+	--cad-docs-surface: var(--cad-card);
+	--cad-docs-sidebar: oklch(0.968 0.005 248);
+	--cad-docs-foreground: var(--cad-foreground);
+	--cad-docs-muted: var(--cad-muted);
+	--cad-docs-muted-foreground: var(--cad-muted-foreground);
+	--cad-docs-border: var(--cad-border);
+	--cad-docs-input: var(--cad-input);
+	--cad-docs-code-background: oklch(0.968 0.004 248);
+	--cad-docs-link: var(--cad-primary);
+	--cad-docs-selection-muted: oklch(0.938 0.018 252);
+	--cad-docs-action: var(--cad-primary);
+	--cad-docs-action-hover: oklch(0.38 0.13 252);
+	--cad-docs-action-foreground: var(--cad-primary-foreground);
+	--cad-docs-focus: var(--cad-ring);
+	--cad-docs-radius: var(--cad-radius);
+	--cad-docs-font-sans: var(--cad-font-sans);
+}
+
+/* Mirror branding/palette.css .dark tokens for Docusaurus html[data-theme='dark']. */
+html[data-theme='dark'] {
+	--cad-background: oklch(0.145 0.012 252);
+	--cad-foreground: oklch(0.965 0.005 248);
+	--cad-card: oklch(0.195 0.014 252);
+	--cad-card-foreground: oklch(0.965 0.005 248);
+	--cad-popover: oklch(0.195 0.014 252);
+	--cad-popover-foreground: oklch(0.965 0.005 248);
+	--cad-muted: oklch(0.255 0.015 252);
+	--cad-muted-foreground: oklch(0.75 0.016 248);
+	--cad-accent: oklch(0.26 0.018 252);
+	--cad-accent-foreground: oklch(0.965 0.005 248);
+	--cad-border: oklch(0.32 0.016 252);
+	--cad-input: oklch(0.6 0.02 248);
+	--cad-ring: oklch(0.72 0.11 248);
+	--cad-primary: oklch(0.68 0.13 248);
+	--cad-primary-foreground: oklch(0.14 0.015 252);
+
+	--cad-docs-background: var(--cad-background);
+	--cad-docs-surface: var(--cad-card);
+	--cad-docs-sidebar: oklch(0.13 0.011 252);
+	--cad-docs-foreground: var(--cad-foreground);
+	--cad-docs-muted: var(--cad-muted);
+	--cad-docs-muted-foreground: var(--cad-muted-foreground);
+	--cad-docs-border: var(--cad-border);
+	--cad-docs-input: var(--cad-input);
+	--cad-docs-code-background: oklch(0.125 0.01 252);
+	--cad-docs-link: var(--cad-primary);
+	--cad-docs-selection-muted: oklch(0.26 0.032 250);
+	--cad-docs-action: var(--cad-primary);
+	--cad-docs-action-hover: oklch(0.74 0.13 248);
+	--cad-docs-action-foreground: var(--cad-primary-foreground);
+	--cad-docs-focus: var(--cad-ring);
+}
+
+:root,
+html[data-theme='dark'] {
+	--ifm-color-primary: var(--cad-docs-link);
+	--ifm-color-primary-dark: color-mix(in oklch, var(--cad-docs-link), black 10%);
+	--ifm-color-primary-darker: color-mix(in oklch, var(--cad-docs-link), black 20%);
+	--ifm-color-primary-darkest: color-mix(in oklch, var(--cad-docs-link), black 30%);
+	--ifm-color-primary-light: color-mix(in oklch, var(--cad-docs-link), white 10%);
+	--ifm-color-primary-lighter: color-mix(in oklch, var(--cad-docs-link), white 20%);
+	--ifm-color-primary-lightest: color-mix(in oklch, var(--cad-docs-link), white 30%);
+	--ifm-color-primary-contrast-background: var(--cad-docs-selection-muted);
+	--ifm-color-primary-contrast-foreground: var(--cad-docs-link);
+	--ifm-background-color: var(--cad-docs-background);
+	--ifm-background-surface-color: var(--cad-docs-surface);
+	--ifm-font-color-base: var(--cad-docs-foreground);
+	--ifm-color-content: var(--cad-docs-foreground);
+	--ifm-color-content-secondary: var(--cad-docs-muted-foreground);
+	--ifm-color-emphasis-100: var(--cad-docs-muted);
+	--ifm-color-emphasis-200: var(--cad-docs-border);
+	--ifm-color-emphasis-300: var(--cad-docs-border);
+	--ifm-color-emphasis-400: var(--cad-docs-input);
+	--ifm-color-emphasis-500: var(--cad-docs-input);
+	--ifm-color-emphasis-600: var(--cad-docs-muted-foreground);
+	--ifm-color-emphasis-700: var(--cad-docs-muted-foreground);
+	--ifm-color-emphasis-800: var(--cad-docs-foreground);
+	--ifm-color-emphasis-900: var(--cad-docs-foreground);
+	--ifm-navbar-background-color: var(--cad-docs-surface);
+	--ifm-navbar-link-color: var(--cad-docs-foreground);
+	--ifm-navbar-link-hover-color: var(--cad-docs-link);
+	--ifm-menu-color: var(--cad-docs-muted-foreground);
+	--ifm-menu-color-active: var(--cad-docs-link);
+	--ifm-menu-color-background-active: var(--cad-docs-selection-muted);
+	--ifm-menu-color-background-hover: var(--cad-docs-muted);
+	--ifm-breadcrumb-color-active: var(--cad-docs-link);
+	--ifm-breadcrumb-item-background-active: var(--cad-docs-selection-muted);
+	--ifm-code-background: var(--cad-docs-muted);
+	--ifm-pre-background: var(--cad-docs-code-background);
+	--ifm-hr-background-color: var(--cad-docs-border);
+	--ifm-table-border-color: var(--cad-docs-border);
+	--ifm-table-stripe-background: var(--cad-docs-muted);
+	--ifm-toc-border-color: var(--cad-docs-border);
+	--ifm-font-family-base: var(--cad-docs-font-sans);
+	--ifm-heading-font-family: var(--cad-docs-font-sans);
+	--ifm-global-radius: var(--cad-docs-radius);
+	--ifm-button-border-radius: var(--cad-docs-radius);
+	--ifm-card-border-radius: var(--cad-docs-radius);
+	--ifm-code-border-radius: var(--cad-docs-radius);
+	--ifm-font-family-monospace: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
+	--ifm-code-font-size: 90%;
+}
+
+html[data-theme='dark'] {
+	--ifm-navbar-background-color: var(--cad-docs-background);
+}
+
+.theme-doc-sidebar-container {
+	background-color: var(--cad-docs-sidebar);
+}
+
+.openapi-left-panel__container,
+.openapi-right-panel__container {
+	--openapi-card-background-color: var(--cad-docs-surface);
+	--openapi-input-background: var(--cad-docs-background);
+	--openapi-input-border: var(--cad-docs-border);
+}
+
+.footer.footer--dark {
+	--ifm-footer-background-color: var(--cad-docs-surface);
+	--ifm-footer-color: var(--cad-docs-foreground);
+	--ifm-footer-title-color: var(--cad-docs-foreground);
+	--ifm-footer-link-color: var(--cad-docs-muted-foreground);
+	--ifm-footer-link-hover-color: var(--cad-docs-link);
+	border-top: 1px solid var(--cad-docs-border);
+}
+
+.button.button--primary {
+	--ifm-button-background-color: var(--cad-docs-action);
+	--ifm-button-border-color: var(--cad-docs-action);
+	--ifm-button-color: var(--cad-docs-action-foreground);
+}
+
+.button.button--primary:hover {
+	--ifm-button-background-color: var(--cad-docs-action-hover);
+	--ifm-button-border-color: var(--cad-docs-action-hover);
+	color: var(--cad-docs-action-foreground);
+}
+
+:focus-visible {
+	outline: 2px solid var(--cad-docs-focus);
+	outline-offset: 2px;
+}

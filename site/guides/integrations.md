@@ -1,0 +1,116 @@
+---
+title: Ecosystem Integrations
+description: Integrate Cadastrum with Grafana (catalog_v1 SQL views), Strataplane, Excubio, and Obsigio (read-only MCP).
+---
+
+# Ecosystem Integrations
+
+Cadastrum is standalone and vendor-neutral, while exposing native, typed
+interfaces for SQL analytics, fleet management, deterministic event
+correlation, and grounded AI operations.
+
+## Grafana & SQL consumers (`catalog_v1.*`)
+
+Cadastrum stores internal tables in schema `cadastrum` and exposes a stable,
+read-only SQL contract in schema `catalog_v1` using `security_invoker` views
+granted to the `cadastrum_reader` PostgreSQL role.
+
+Available views:
+
+| View | Contents |
+| --- | --- |
+| `catalog_v1.entities` | Active canonical entities (`id`, `name`, `class`, `owner_group`, `org_path`, `state`, `attrs`) |
+| `catalog_v1.entity_aliases` | Lookup aliases (`fqdn`, `ip`, `host`, `serial`, `vm-uuid`, `ref`) |
+| `catalog_v1.entity_edges` | Directed topology relationships (`from_id`, `to_id`, `kind`, `source`) |
+| `catalog_v1.services` | Reconciled business services with inherited criticality and ownership |
+| `catalog_v1.entity_services` | Many-to-many entity-to-service membership |
+| `catalog_v1.entity_provenance` | Per-attribute winning source lineage |
+| `catalog_v1.entity_drift` | Active desired-vs-actual configuration drift findings |
+| `catalog_v1.entity_changes` | Time-bounded entity creation, state, and attribute change log |
+| `catalog_v1.maintenance_windows` | Active and scheduled maintenance windows |
+| `catalog_v1.snapshot_health` | Active snapshot metadata, counts, and per-source freshness |
+| `catalog_v1.quality_issues` | Quarantined ambiguities, duplicate IPs, and normalization warnings |
+
+Point Grafana's built-in PostgreSQL datasource at your Cadastrum database using
+`cadastrum_reader` credentials — no custom Grafana plugin is required. Bundled
+Grafana dashboards live in `dashboards/`.
+
+## Strataplane (fleet control plane)
+
+Cadastrum provides two read-only endpoints designed for fleet control planes
+such as **Strataplane**:
+
+- **`GET /api/v1/snapshots/active/hosts`:** Exports canonical active hosts,
+  FQDNs, IPs, labels, `owner_group`, and `org_path` so Strataplane can
+  reconcile expected managed hosts against enrolled fleet agents.
+- **`GET /api/v1/targets/{name}`:** Evaluates declarative `[[target_views]]`
+  rules (filtered by `classes` and `where_attrs`, projected with `address_kind`,
+  `port`, and `include_attrs`) for Prometheus HTTP service discovery and
+  fleet-wide exporter targeting.
+
+Example target view in `cadastrum.toml`:
+
+```toml
+[[target_views]]
+name = "linux-exporters"
+classes = ["host"]
+address_kind = "fqdn"
+port = 9100
+include_attrs = ["os", "environment", "location"]
+
+[target_views.where_attrs]
+os = "Linux"
+```
+
+## Excubio (deterministic event correlation)
+
+Cadastrum's reconciliation engine (`cadastrum-core`) shares its canonical
+entity, alias, service, and topology graph model with **Excubio**:
+
+- **`GET /api/v1/snapshots/active/excubio`:** Streams active canonical
+  entities, aliases, services, entity-service mappings, topology edges, and
+  maintenance windows directly into Excubio's inventory loader.
+- **Topology analysis endpoints:** Cadastrum also exposes
+  `GET /api/v1/entities/{id}/blast-radius`,
+  `GET /api/v1/entities/{id}/subgraph`, and
+  `POST /api/v1/topology/probable-causes` for direct downstream impact and
+  probable upstream root-cause ranking.
+
+## Obsigio & AI agents (read-only `/mcp`)
+
+When `[server].enable_mcp = true`, Cadastrum serves a **strictly read-only**
+Model Context Protocol (MCP) JSON-RPC 2.0 endpoint at `POST /mcp`
+(authenticated with a `reader` bearer token). It exposes zero mutation tools,
+allowing **Obsigio** IT Ops Spaces and engineering agents to ground incident
+triage and change reviews in verified infrastructure data.
+
+### Available read-only MCP tools
+
+| Tool | Purpose |
+| --- | --- |
+| `lookup_entity` | Search operational entities by name, ID, FQDN, IP, or class |
+| `resolve_ip` | Resolve an IPv4/IPv6 address to matching canonical entities, ownership, and ambiguity status |
+| `find_owner` | Return authoritative `owner_group`, winning source provenance, and `org_path` |
+| `list_service_dependencies` | List member entities, child services, and topology edges supporting a service |
+| `inspect_drift` | Inspect active desired-vs-actual configuration drift findings |
+| `get_entity_detail` | Fetch full entity attributes, provenance, aliases, edges, services, and drift |
+| `blast_radius` | Compute downstream impacted entities, services, and organizational paths |
+| `probable_causes` | Rank upstream causal candidates covering a set of impacted entity IDs |
+| `list_quality_issues` | Inspect quarantined ambiguities, duplicate IPs, unmapped classes, and drift issues |
+
+Example JSON-RPC 2.0 call:
+
+```bash
+curl -fsS -X POST https://cadastrum.example.internal/mcp \
+  -H "Authorization: Bearer $(cat /run/secrets/cadastrum-reader-token)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": {
+      "name": "find_owner",
+      "arguments": { "query": "payments-db-01.example.internal" }
+    }
+  }'
+```
