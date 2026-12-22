@@ -305,6 +305,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+  /api/v1/entities/{id}/subgraph:
+    get:
+      tags:
+      - Topology
+      summary: Return a bounded multi-hop neighborhood subgraph centered on an entity.
+      operationId: get_entity_subgraph
+      parameters:
+      - name: id
+        in: path
+        description: Canonical entity ID
+        required: true
+        schema:
+          type: string
+      - name: depth
+        in: query
+        description: Hop depth (1..=4, default 2)
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+      responses:
+        '200':
+          description: Multi-hop neighborhood subgraph
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubgraphDto'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Entity or active snapshot not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/imports:
     get:
       tags:
@@ -1271,6 +1310,59 @@ components:
           type:
           - string
           - 'null'
+    SubgraphDto:
+      type: object
+      required:
+      - root_entity_id
+      - depth
+      - nodes
+      - edges
+      - truncated
+      properties:
+        root_entity_id:
+          type: string
+        depth:
+          type: integer
+          minimum: 0
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/SubgraphNodeDto'
+        edges:
+          type: array
+          items:
+            $ref: '#/components/schemas/EdgeDto'
+        truncated:
+          type: boolean
+    SubgraphNodeDto:
+      type: object
+      required:
+      - id
+      - name
+      - class
+      - state
+      - org_path
+      - hop
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        class:
+          type: string
+        state:
+          type: string
+        owner_group:
+          type:
+          - string
+          - 'null'
+        org_path:
+          type: array
+          items:
+            type: string
+        hop:
+          type: integer
+          format: int32
     SyncRunResponse:
       type: object
       required:

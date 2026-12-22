@@ -24,6 +24,22 @@ pub struct ProbableCause {
     pub max_distance: usize,
 }
 
+/// Multi-hop neighborhood subgraph centered on a seed entity.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubgraphNode {
+    pub entity_id: String,
+    /// Signed hop relative to the root (`0` = root, negative = inbound dependents, positive = outbound dependencies).
+    pub hop: i32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopologySubgraph {
+    pub root_entity_id: String,
+    pub depth: usize,
+    pub nodes: Vec<SubgraphNode>,
+    pub truncated: bool,
+}
+
 /// Adjacency index over a reconciled snapshot's directed edges and service links.
 #[derive(Clone, Debug, Default)]
 pub struct TopologyGraph {
@@ -73,6 +89,61 @@ impl TopologyGraph {
         }
         result.sort();
         result
+    }
+
+    /// Extracts a bounded multi-hop neighborhood subgraph centered on `seed`.
+    ///
+    /// Outbound dependencies (`seed -> target`) receive positive hops (`+1`, `+2`, ...),
+    /// while inbound dependents (`source -> seed`) receive negative hops (`-1`, `-2`, ...),
+    /// producing natural left-to-right column ranks for layered topology rendering.
+    pub fn subgraph(&self, seed: &str, max_depth: usize, max_nodes: usize) -> TopologySubgraph {
+        let cap = max_nodes.max(1);
+        let mut hops: BTreeMap<String, i32> = BTreeMap::from([(seed.to_owned(), 0)]);
+        let mut truncated = false;
+
+        // BFS outbound dependencies (positive hops).
+        let mut out_q = VecDeque::from([(seed.to_owned(), 0usize)]);
+        while let Some((node, d)) = out_q.pop_front() {
+            if d >= max_depth {
+                continue;
+            }
+            if let Some(nexts) = self.outbound.get(&node) {
+                for (next, _) in nexts {
+                    if !hops.contains_key(next) {
+                        if hops.len() >= cap {
+                            truncated = true;
+                            break;
+                        }
+                        hops.insert(next.clone(), (d + 1) as i32);
+                        out_q.push_back((next.clone(), d + 1));
+                    }
+                }
+            }
+        }
+
+        // BFS inbound dependents (negative hops).
+        let mut in_q = VecDeque::from([(seed.to_owned(), 0usize)]);
+        while let Some((node, d)) = in_q.pop_front() {
+            if d >= max_depth {
+                continue;
+            }
+            if let Some(prevs) = self.inbound.get(&node) {
+                for (prev, _) in prevs {
+                    if !hops.contains_key(prev) {
+                        if hops.len() >= cap {
+                            truncated = true;
+                            break;
+                        }
+                        hops.insert(prev.clone(), -((d + 1) as i32));
+                        in_q.push_back((prev.clone(), d + 1));
+                    }
+                }
+            }
+        }
+
+        let mut nodes: Vec<SubgraphNode> = hops.into_iter().map(|(entity_id, hop)| SubgraphNode { entity_id, hop }).collect();
+        nodes.sort_by(|a, b| a.hop.cmp(&b.hop).then_with(|| a.entity_id.cmp(&b.entity_id)));
+        TopologySubgraph { root_entity_id: seed.to_owned(), depth: max_depth, nodes, truncated }
     }
 
     /// Computes downstream blast radius: all entities that depend on or run on `root` (following inbound edges).
@@ -187,5 +258,11 @@ mod tests {
         let causes = graph.probable_root_causes(&["vm-1".into(), "vm-2".into()], 3);
         assert_eq!(causes[0].entity_id, "hv-1");
         assert_eq!(causes[0].covered_entities, 2);
+
+        let sg = graph.subgraph("vm-1", 2, 50);
+        assert_eq!(sg.root_entity_id, "vm-1");
+        assert!(!sg.truncated);
+        assert!(sg.nodes.iter().any(|n| n.entity_id == "vm-1" && n.hop == 0));
+        assert!(sg.nodes.iter().any(|n| n.entity_id == "hv-1" && n.hop == 1));
     }
 }

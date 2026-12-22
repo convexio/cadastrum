@@ -1,15 +1,20 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { Badge } from '@convexio/ui/badge';
 	import { Button } from '@convexio/ui/button';
 	import { DataTable, type TableColumn } from '@convexio/ui/data-table';
+	import * as SegmentedControl from '@convexio/ui/segmented-control';
+	import GitBranch from 'phosphor-svelte/lib/GitBranch';
+	import TableIcon from 'phosphor-svelte/lib/Table';
 	import { api, type Schemas } from '#lib/api/client';
 	import TopologyNeighborhood from '#lib/components/TopologyNeighborhood.svelte';
 	import { formatCount, formatJsonCompact, formatOrgPath } from '#lib/format';
 
 	let detail = $state<Schemas['EntityDetailResponse'] | null>(null);
+	let subgraph = $state<Schemas['SubgraphDto'] | null>(null);
+	let subgraphDepth = $state(2);
+	let topologyView = $state<'flow' | 'table'>('flow');
 	let blast = $state<Schemas['BlastRadiusDto'] | null>(null);
 	let loading = $state(true);
 	let blastLoading = $state(false);
@@ -22,6 +27,25 @@
 	};
 
 	const allEdges = $derived(detail ? [...detail.outbound_edges, ...detail.inbound_edges] : []);
+	const graphNodes = $derived<Schemas['SubgraphNodeDto'][]>(
+		subgraph?.nodes.length
+			? subgraph.nodes
+			: detail
+				? [
+						{
+							id: detail.entity.id,
+							name: detail.entity.name,
+							class: detail.entity.class,
+							state: detail.entity.state,
+							owner_group: detail.entity.owner_group,
+							org_path: detail.entity.org_path,
+							hop: 0
+						}
+					]
+				: []
+	);
+	const graphEdges = $derived<Schemas['EdgeDto'][]>(subgraph ? subgraph.edges : allEdges);
+	const impactedIds = $derived(new Set(blast?.affected_entities ?? []));
 
 	const provenanceRows = $derived.by<ProvenanceRow[]>(() => {
 		if (!detail) return [];
@@ -63,23 +87,44 @@
 		{ id: 'actual', header: 'Actual Result', class: 'font-mono text-xs' }
 	];
 
+	async function loadSubgraph(entityId: string, depth: number) {
+		const res = await api.GET('/api/v1/entities/{id}/subgraph', {
+			params: { path: { id: entityId }, query: { depth } }
+		});
+		if (!res.error && res.data) {
+			subgraph = res.data;
+		}
+	}
+
 	async function loadDetail(entityId: string) {
 		loading = true;
 		errorMsg = null;
 		blast = null;
+		subgraph = null;
 		try {
-			const res = await api.GET('/api/v1/entities/{id}', {
-				params: { path: { id: entityId } }
-			});
-			if (res.error) {
-				errorMsg = res.error.detail || 'Entity not found';
+			const [detailRes, sgRes] = await Promise.all([
+				api.GET('/api/v1/entities/{id}', { params: { path: { id: entityId } } }),
+				api.GET('/api/v1/entities/{id}/subgraph', { params: { path: { id: entityId }, query: { depth: subgraphDepth } } })
+			]);
+			if (detailRes.error) {
+				errorMsg = detailRes.error.detail || 'Entity not found';
 			} else {
-				detail = res.data ?? null;
+				detail = detailRes.data ?? null;
+			}
+			if (!sgRes.error && sgRes.data) {
+				subgraph = sgRes.data;
 			}
 		} catch (err) {
 			errorMsg = err instanceof Error ? err.message : 'Unable to load entity';
 		} finally {
 			loading = false;
+		}
+	}
+
+	async function handleDepthChange(nextDepth: number) {
+		subgraphDepth = nextDepth;
+		if (detail) {
+			await loadSubgraph(detail.entity.id, nextDepth);
 		}
 	}
 
@@ -98,7 +143,7 @@
 		}
 	}
 
-	onMount(() => {
+	$effect(() => {
 		const id = page.params.id ?? '';
 		if (id) void loadDetail(id);
 	});
@@ -172,18 +217,46 @@
 		</section>
 
 		<section class="space-y-3">
-			<h2 class="text-sm font-semibold">Topology Neighborhood & Edges ({formatCount(allEdges.length)})</h2>
-			{#if allEdges.length === 0}
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<h2 class="text-sm font-semibold">
+					Topology Neighborhood ({formatCount(graphNodes.length)} nodes · {formatCount(graphEdges.length)} edges)
+				</h2>
+				{#if graphEdges.length > 0}
+					<SegmentedControl.Root
+						variant="outline"
+						size="sm"
+						aria-label="Topology view mode"
+						value={topologyView}
+						onValueChange={(v) => {
+							if (v === 'flow' || v === 'table') topologyView = v;
+						}}
+					>
+						<SegmentedControl.Item value="flow">
+							<GitBranch class="mr-1.5 size-3.5" aria-hidden="true" />Flow
+						</SegmentedControl.Item>
+						<SegmentedControl.Item value="table">
+							<TableIcon class="mr-1.5 size-3.5" aria-hidden="true" />Table
+						</SegmentedControl.Item>
+					</SegmentedControl.Root>
+				{/if}
+			</div>
+
+			{#if graphEdges.length === 0}
 				<p class="text-sm text-muted-foreground">No directed edges linked to this entity.</p>
-			{:else}
+			{:else if topologyView === 'flow'}
 				<TopologyNeighborhood
-					centerId={detail.entity.id}
-					centerName={detail.entity.name}
-					inbound={detail.inbound_edges}
-					outbound={detail.outbound_edges}
+					rootId={detail.entity.id}
+					rootName={detail.entity.name}
+					nodes={graphNodes}
+					edges={graphEdges}
+					depth={subgraphDepth}
+					truncated={subgraph?.truncated ?? false}
+					{impactedIds}
+					onDepthChange={handleDepthChange}
 				/>
+			{:else}
 				<!-- eslint-disable-next-line ops-svelte/list-needs-toolbar-or-pagination -- single entity topology edges -->
-				<DataTable rows={allEdges} columns={edgeColumns} getRowId={(e) => `${e.from_id}:${e.kind}:${e.to_id}`} label="Topology edges" testid="edges-table">
+				<DataTable rows={graphEdges} columns={edgeColumns} getRowId={(e) => `${e.from_id}:${e.kind}:${e.to_id}`} label="Topology edges" testid="edges-table">
 					{#snippet cell(row, col, text)}
 						{#if col.id === 'from_id'}
 							<a href={resolve('/entities/[id]', { id: row.from_id })} class="underline underline-offset-2 hover:text-primary">{row.from_id}</a>
