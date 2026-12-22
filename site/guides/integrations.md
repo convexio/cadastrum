@@ -11,29 +11,40 @@ correlation, and grounded AI operations.
 
 ## Grafana & SQL consumers (`catalog_v1.*`)
 
-Cadastrum stores internal tables in schema `cadastrum` and exposes a stable,
-read-only SQL contract in schema `catalog_v1` using `security_invoker` views
-granted to the `cadastrum_reader` PostgreSQL role.
+The read-only views in `catalog_v1` run with their owner's privileges.
+The `cadastrum_reader` role has `USAGE` on the schema and `SELECT` on its
+views, with no direct access to the internal tables in `cadastrum.*`.
 
 Available views:
 
 | View | Contents |
 | --- | --- |
-| `catalog_v1.entities` | Active canonical entities (`id`, `name`, `class`, `owner_group`, `org_path`, `state`, `attrs`) |
+| `catalog_v1.entities` | Active canonical entities (`id`, `name`, `class`, `owner_group`, `org_path`, `state`, `attrs`). The `provenance` column identifies the winning source for each attribute. |
 | `catalog_v1.entity_aliases` | Lookup aliases (`fqdn`, `ip`, `host`, `serial`, `vm-uuid`, `ref`) |
 | `catalog_v1.entity_edges` | Directed topology relationships (`from_id`, `to_id`, `kind`, `source`) |
 | `catalog_v1.services` | Reconciled business services with inherited criticality and ownership |
 | `catalog_v1.entity_services` | Many-to-many entity-to-service membership |
-| `catalog_v1.entity_provenance` | Per-attribute winning source lineage |
+| `catalog_v1.entity_provenance` | Source records linked to each entity (`source`, `source_ref`, `entity_id`, `desired_spec`, `actual_result`, `observed_at`) |
 | `catalog_v1.entity_drift` | Active desired-vs-actual configuration drift findings |
 | `catalog_v1.entity_changes` | Time-bounded entity creation, state, and attribute change log |
 | `catalog_v1.maintenance_windows` | Active and scheduled maintenance windows |
-| `catalog_v1.snapshot_health` | Active snapshot metadata, counts, and per-source freshness |
+| `catalog_v1.snapshot_health` | One row for the active snapshot (`active_snapshot_number`, `activated_at`, `counts`, `changes`, `report`) with global import statistics (`accepted_sources`, `latest_import_at`) |
 | `catalog_v1.quality_issues` | Quarantined ambiguities, duplicate IPs, and normalization warnings |
 
-Point Grafana's built-in PostgreSQL datasource at your Cadastrum database using
-`cadastrum_reader` credentials — no custom Grafana plugin is required. Bundled
-Grafana dashboards live in `dashboards/`.
+Use `GET /api/v1/imports` to inspect import runs and failures for each source.
+
+`cadastrum_reader` is a `NOLOGIN` group role. To connect Grafana, create a
+login role and grant it membership in `cadastrum_reader`. Replace `...` with
+the login password before running these statements.
+
+```sql
+CREATE ROLE dashboard_reader LOGIN PASSWORD '...';
+GRANT cadastrum_reader TO dashboard_reader;
+```
+
+Configure Grafana's built-in PostgreSQL data source to connect to your
+Cadastrum database as `dashboard_reader`. No custom Grafana plugin is
+required. Bundled Grafana dashboards live in `dashboards/`.
 
 ## Strataplane (fleet control plane)
 

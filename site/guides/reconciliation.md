@@ -62,8 +62,12 @@ value and records the winning source in the entity's `provenance` map. Consumers
 can inspect attribute lineage through:
 
 - `GET /api/v1/entities/{id}`
-- `catalog_v1.entity_provenance`
+- The `provenance` column of `catalog_v1.entities`
 - The embedded read-only explorer UI
+
+To see which source records belong to each entity, query
+`catalog_v1.entity_provenance`. It maps each `source` and `source_ref` pair
+to an `entity_id`.
 
 ## Service hierarchy & inheritance
 
