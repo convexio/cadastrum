@@ -1,23 +1,34 @@
 # Cadastrum Roadmap
 
+Checked items are implemented in this repository. Version numbers identify milestones.
+
 ## Milestones
 
 ### `v0.1.0` — Core Engine, PostgreSQL 18 Store, API & CLI
 - [x] Rust Edition 2024 workspace, `hk/rust.pkl`, `deny.toml`, CI workflow, and public-hygiene gate.
-- [ ] `cadastrum-core`: TOML config schema, canonical record model, deterministic reconciliation engine (1:1 compatible with Excubio `ex-inventory`), class taxonomy, graph traversal, and property tests.
-- [ ] `cadastrum-store`: PostgreSQL 18 migrations (`cadastrum` + `catalog_v1` owner-rights views + `cadastrum_reader`), zstd NDJSON import/snapshot archives, atomic delta activation, `entity_change` TTL pruning, and PG 18 integration tests.
-- [ ] `cadastrum-api` & `cadastrum` CLI: `axum` server, scoped bearer auth, push ingestion, OpenAPI 3.1 (`docs/openapi.yaml` parity), Prometheus metrics, CLI (`serve`, `migrate`, `sync`, `push`, `check-config`, `explain`, `export-enrichment`), and non-root distroless OCI build.
+- [x] `cadastrum-core` provides TOML configuration, canonical records, a class taxonomy, graph traversal, and deterministic reconciliation compatible with Excubio’s inventory model. Property tests cover reconciliation.
+- [x] `cadastrum-store`: PostgreSQL 18 migrations (`cadastrum` + `catalog_v1` owner-rights views + `cadastrum_reader`), zstd NDJSON import/snapshot archives, atomic delta activation, `entity_change` TTL pruning, and PG 18 integration tests.
+- [x] `cadastrum-api` serves the HTTP API with scoped bearer tokens, push ingestion, OpenAPI 3.1, and Prometheus metrics. The distroless OCI image runs as a non-root user.
+- [x] The CLI includes `serve`, `migrate`, `sync`, `push`, `check-config`, `explain`, `export-enrichment`, `commands`, and `completions`.
+- [x] All non-daemon commands accept `-o json`. They return JSON results except for `completions`, which always writes a shell script.
 
-### `v0.2.0` — Enterprise Connectors & Enrichment Publisher
-- [ ] `cadastrum-sources`: `sql` (PostgreSQL & MSSQL), `ldap` (AD / eDirectory / OpenLDAP), `infoblox` (WAPI), `aap` (desired `spec` vs `result`), `k8s`, `servicenow`, `ucmdb`, `netbox`, `foreman`, `strataplane`.
-- [ ] `cadastrum-enrich`: CSV & JSON v1 role-aware lookup bundles with ambiguity suppression, checksum/TTL/health gates, atomic file/HTTP `If-None-Match` serving, and OCI tarball export/push.
+### `v0.2.0` — Connectors & Enrichment Publisher
+- [x] `cadastrum-sources` supports ten read-only pull connectors — `sql` (PostgreSQL and SQL Server), `ldap`, `infoblox`, `aap`, `k8s`, `servicenow`, `ucmdb`, `netbox`, `foreman`, and `strataplane`.
+- [x] `cadastrum-enrich` compiles CSV and role-aware JSON v1 lookup bundles, checks required sources, and suppresses ambiguous IP lookups in JSON. Bundles include a checksum and expiry time. Delivery options include atomic file writes, conditional HTTP requests (`If-None-Match`), and OCI publishing.
 
-### `v0.3.0` — Embedded Read-Only Svelte 5 Explorer, PQC TLS & Read-Only MCP
-- [ ] `web/`: Embedded Svelte 5 + `@convexio/ui` explorer (Overview, Entities + Provenance/Topology inspector, Services, Drift, Quality & Ambiguities, Changes) backed by generated `openapi-fetch` client and WCAG 2.2 AA contrast + Playwright invariant gates.
-- [ ] PQC `X25519MLKEM768` TLS/mTLS + live certificate hot-reload + read-only `/mcp` endpoint.
+### `v0.3.0` — Embedded Explorer, TLS & MCP
+- [x] The embedded read-only Svelte 5 explorer in `web/` includes Overview, Entities, Services, Drift, Quality, Snapshots, and Changes. Playwright tests check layout and accessibility.
+- [x] The **Flow** topology graph shows an entity’s connections using the multi-hop subgraph API (`GET /api/v1/entities/{id}/subgraph`).
+- [x] **Snapshots** compares two snapshots and displays a trend chart of entity, drift, and quality issue counts.
+- [x] TLS and mutual TLS support `X25519MLKEM768` and live certificate reloads. The optional `/mcp` endpoint exposes read-only tools.
 
-### `v0.4.0` → `v1.0.0` — Helm Chart, Grafana Dashboards, E2E & Ecosystem Integrations
-- [ ] `charts/cadastrum` (OpenShift-compatible non-root SecurityContext, `helm-unittest`, `kubeconform -strict`), bundled Grafana overview + `catalog_v1` inventory dashboards, Docker Compose E2E suite.
-- [ ] Native `cadastrum-core` + `catalog` `InventorySource` + `reporting_v1.problems` integration in Excubio.
-- [ ] Native `catalog` connection + managed enrichment delivery in Strataplane.
-- [ ] Public GitHub mirror and Cosign-signed multi-arch OCI/Helm release pipeline.
+### `v0.4.0` → `v1.0.0` — Deployment & Integrations
+- [x] The Helm chart in `charts/cadastrum` configures non-root containers and includes chart tests. Grafana dashboards cover catalog health and `catalog_v1` inventory. Docker Compose runs the end-to-end suite.
+- [ ] Use Cadastrum inventory in Excubio for event correlation and problem reporting.
+- [ ] Connect Strataplane directly to the catalog and manage enrichment delivery.
+- [ ] Mirror the repository on GitHub and sign multi-architecture OCI images and Helm charts with Cosign in the release pipeline.
+
+## Possible Future Work
+
+- [ ] Elect a leader to coordinate scheduled imports across replicas.
+- [ ] Schedule automatic pruning of snapshot and change history.

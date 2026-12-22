@@ -19,6 +19,7 @@ Cadastrum is a read-only multi-source operational entity and enrichment catalog 
 | `cadastrum-sources` | Cyclic pull connector runtime (`sql` PG/MSSQL, `ldap`, `infoblox`, `aap`, `k8s`, `servicenow`, `ucmdb`, `netbox`, `foreman`, `strataplane`) with read-only transactions, egress host pinning, and pagination caps. |
 | `cadastrum-enrich` | Deterministic enrichment bundle compiler (CSV, role-aware JSON v1 with ambiguity suppression, SHA-256 checksum, TTL expiry, source-health gates), atomic filesystem writer, HTTP `If-None-Match` serving, and OCI tarball builder/publisher. |
 | `cadastrum-api` | `axum` HTTP/HTTPS server (`rustls` + `X25519MLKEM768` PQC TLS + live cert reload), OpenAPI 3.1 (`docs/openapi.yaml`), scoped bearer auth (`reader`/`ingester`/`admin`), embedded Svelte 5 read-only UI, Prometheus `/metrics`, and read-only `/mcp`. |
+| `cadastrum-web` | Embeds the built Svelte 5 explorer assets and serves them through an `axum` router with a single-page app fallback. |
 | `cadastrum` | Single CLI + server binary (`serve`, `migrate`, `sync`, `push`, `check-config`, `explain`, `export-enrichment`, `commands`, `completions`). |
 
 ## 3. Data Flow & Reconciliation
@@ -27,7 +28,7 @@ Cadastrum is a read-only multi-source operational entity and enrichment catalog 
 2. **Merge (`cadastrum_core::merge`):**
    - Ranks sources by `[model].precedence`.
    - Builds Union-Find identity components across sources using configured exact identity keys (`fqdn`, `serial`, `vm-uuid`, `ref`).
-   - Splits any component that would combine two records from the same source and records both as `ambiguous` quality issues.
+   - Splits any component that would combine two records from the same source and records both as `ambiguous_key` quality issues.
    - Preserves stable source-qualified `entity_id` values across merges/splits using the prior `(source, source_ref) -> entity_id` mapping.
    - Selects each attribute by per-attribute source precedence and records exact attribute-level provenance (`provenance` map).
    - Merges services by `itsm_ref` (or case-insensitive name), rejects cycles, and inherits ancestor attributes.
@@ -38,6 +39,6 @@ Cadastrum is a read-only multi-source operational entity and enrichment catalog 
 
 - **Grafana & SQL (`catalog_v1.*`):** `entities`, `entity_aliases`, `entity_edges`, `services`, `entity_services`, `entity_provenance`, `entity_drift`, `entity_changes`, `maintenance_windows`, `snapshot_health`, `quality_issues`.
 - **Telemetry Enrichment:** `/api/v1/enrichment/{bundle}` (CSV or JSON v1 with `ETag`/`If-None-Match`), local atomic swap, or OCI artifact push for Vector, Logstash, Alloy, and OpenTelemetry Collector.
-- **Fleet Control Planes (Strataplane):** `/api/v1/snapshots/active/hosts` and `/api/v1/targets` for host labels, expected hosts, and template target sets.
+- **Fleet Control Planes (Strataplane):** `/api/v1/snapshots/active/hosts` and `/api/v1/targets/{name}` for host labels, expected hosts, and template target sets.
 - **Event Correlation (Excubio):** `/api/v1/snapshots/active/excubio` streaming canonical entities, aliases, services, edges, and maintenance windows directly into deterministic correlation and topology root-cause ranking.
 - **Agent Grounding (Obsigio):** Read-only `/mcp` JSON-RPC endpoint for verified entity/service ownership, dependency, and blast-radius queries.
