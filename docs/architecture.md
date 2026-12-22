@@ -15,7 +15,7 @@ Cadastrum is a read-only multi-source operational entity and enrichment catalog 
 | Crate | Role |
 | --- | --- |
 | `cadastrum-core` | Pure configuration schema, canonical record types, class mappings, deterministic Union-Find identity reconciliation, service hierarchy inheritance, graph traversal, and blast-radius guard evaluation. Zero network or DB I/O. |
-| `cadastrum-store` | PostgreSQL 18 schema & migrations (`cadastrum` + `catalog_v1`), zstd-compressed NDJSON import & snapshot archives, atomic delta activation, `entity_change` TTL pruning, and distributed lease locks. |
+| `cadastrum-store` | PostgreSQL 18 schema & migrations (`cadastrum` + `catalog_v1`), zstd-compressed NDJSON import & snapshot archives, atomic delta activation, and on-demand `entity_change` pruning. Each replica polls every enabled pull source independently. A transaction-scoped PostgreSQL advisory lock serializes only import writes and merges. |
 | `cadastrum-sources` | Cyclic pull connector runtime (`sql` PG/MSSQL, `ldap`, `infoblox`, `aap`, `k8s`, `servicenow`, `ucmdb`, `netbox`, `foreman`, `strataplane`) with read-only transactions, egress host pinning, and pagination caps. |
 | `cadastrum-enrich` | Deterministic enrichment bundle compiler (CSV, role-aware JSON v1 with ambiguity suppression, SHA-256 checksum, TTL expiry, source-health gates), atomic filesystem writer, HTTP `If-None-Match` serving, and OCI tarball builder/publisher. |
 | `cadastrum-api` | `axum` HTTP/HTTPS server (`rustls` + `X25519MLKEM768` PQC TLS + live cert reload), OpenAPI 3.1 (`docs/openapi.yaml`), scoped bearer auth (`reader`/`ingester`/`admin`), embedded Svelte 5 read-only UI, Prometheus `/metrics`, and read-only `/mcp`. |

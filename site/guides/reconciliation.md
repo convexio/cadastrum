@@ -108,17 +108,24 @@ Before activating a candidate snapshot, Cadastrum evaluates both per-source and
 global blast-radius guards:
 
 - `min_entities` / `max_entities` — rejects truncated or runaway imports.
-- `max_change_pct` — rejects anomalous churn exceeding the configured fraction
-  of entities changed in a single cycle.
+- `max_change_pct` — limits the increase or decrease in **total entity count**
+  relative to the previous snapshot (or the previous accepted import for a
+  source). With `0.35`, a change of more than 35% fails this guard. Replacing
+  every entity at the same count passes it. The guard skips the comparison
+  when the previous count is zero or absent.
 
 If any guard fails, the candidate snapshot is recorded as **rejected** with its
 exact reason, while the previously active snapshot remains live for all SQL,
 HTTP, enrichment, and MCP consumers.
 
 When a snapshot passes all guards, Cadastrum atomically activates the new
-numbered snapshot, records state and attribute transitions in `entity_change`
-(retained according to `[retention].change_log_days`), and triggers enrichment
-bundle recompilation.
+numbered snapshot, records state and attribute transitions in `entity_change`,
+and triggers enrichment bundle recompilation.
+
+Call `POST /api/v1/admin/prune` with an admin bearer token to delete
+`entity_change` rows older than `[retention].change_log_days`. The same call
+expires superseded snapshots beyond `[retention].snapshots_to_keep`.
+Cadastrum does not schedule pruning.
 
 ## Offline dry-run with `cadastrum explain`
 
