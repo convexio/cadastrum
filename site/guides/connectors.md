@@ -59,7 +59,7 @@ url = "file:///run/secrets/cmdb-postgres-dsn"
 driver = "postgres"
 max_rows = 250000
 entities_query = """
-SELECT ci_id AS id, hostname AS name, ci_class AS source_type,
+SELECT ci_id AS id, hostname AS name, ci_class AS class,
        fqdn, primary_ip AS ip, support_group AS owner_group,
        org_path, lifecycle_state AS state
 FROM cmdb_v_hosts

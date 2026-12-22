@@ -88,9 +88,9 @@ output.
 cadastrum serve -c /etc/cadastrum/cadastrum.toml
 ```
 
-On startup, `cadastrum serve` applies pending migrations (disable with
-`--migrate=false`), starts the cyclic source sync loop, serves the REST API,
-`/metrics`, `/mcp`, and embedded read-only explorer on `[server].listen`.
+On startup, `cadastrum serve` applies pending migrations, starts the cyclic
+source sync loop, and serves the REST API, `/metrics`, `/mcp`, and the embedded
+read-only explorer on `[server].listen`.
 
 ### 5. Push a custom source import
 

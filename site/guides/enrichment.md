@@ -15,20 +15,25 @@ Collector, and Grafana Alloy.
 
 ### CSV (`format = "csv"`)
 
-Generates a deterministic RFC 4180 CSV sorted by `entity_id` with configurable
-columns (default: `entity_id`, `name`, `fqdn`, `ip`, `class`, `owner_group`,
-`org_path`, `services`, plus any custom entity attribute keys). Ideal for
-Vector `enrichment_tables` and Logstash `translate` filters.
+Generates a deterministic RFC 4180 CSV sorted by `entity_id` for Vector
+`enrichment_tables` and Logstash `translate` filters. The default columns are
+`entity_id`, `name`, `fqdn`, `ip`, `class`, `owner_group`, `org_path`, and `services`.
+To include custom attributes, list their names in `columns` alongside the
+standard columns you want to keep. Use plain names such as `environment` and
+`network_view` without an `attr.` prefix.
 
 ### Role-aware JSON v1 (`format = "json_v1"`)
 
-Generates a structured lookup map keyed by `<ip>`, `<cluster>|<ip>`, and
-`host|<fqdn>` together with a `__cadastrum_metadata__` header containing:
+Generates a lookup map with keys such as `<ip>`, `<cluster>|<ip>`, and
+`host|<fqdn>`. Each `json_v1` entry has a fixed shape with `entity_id`, `name`,
+`class`, `owner_group`, `org_path`, `services`, and `attrs`.
 
-- Schema version and active snapshot generation number
-- SHA-256 content digest
-- Generation timestamp and `expires_at` TTL bound
-- Source completeness and count of suppressed ambiguous IPs
+The `__cadastrum_metadata__` header contains the following fields.
+
+- `schema`, `bundle`, and snapshot `generation`
+- `generated_at` and `expires_at` timestamps
+- `entry_count` and `suppressed_ambiguous_ips`
+- `sources` present in the snapshot
 
 **Ambiguity suppression:** When multiple present entities share an overlapping
 private IP address across clusters or VRFs, Cadastrum refuses to emit an unsafe
@@ -44,23 +49,14 @@ Define one or more `[[enrichment]]` bundles in `cadastrum.toml`:
 [[enrichment]]
 name = "network-assets"
 format = "json_v1"
-key_kinds = ["ip", "fqdn", "host"]
 ttl_seconds = 3600
 required_sources = ["cmdb_sql", "infoblox"]
 output_path = "/var/lib/cadastrum/enrichment/network-assets.json"
-fields = [
-  "name",
-  "class",
-  "owner_group",
-  "org_path",
-  "attr.environment",
-  "attr.network_view",
-]
 
 [[enrichment]]
 name = "vector-hosts-csv"
 format = "csv"
-key_kinds = ["ip", "fqdn"]
+classes = ["host"]
 ttl_seconds = 3600
 output_path = "/var/lib/cadastrum/enrichment/vector-hosts.csv"
 columns = ["entity_id", "name", "fqdn", "ip", "class", "owner_group", "org_path", "services"]
