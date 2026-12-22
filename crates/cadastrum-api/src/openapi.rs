@@ -3,7 +3,27 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use utoipa::{OpenApi, ToSchema};
+use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{Modify, OpenApi, ToSchema};
+
+pub struct SecurityAddon;
+
+impl Modify for SecurityAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        if let Some(components) = openapi.components.as_mut() {
+            components.add_security_scheme(
+                "bearerAuth",
+                SecurityScheme::Http(
+                    HttpBuilder::new()
+                        .scheme(HttpAuthScheme::Bearer)
+                        .bearer_format("opaque")
+                        .description(Some("Scoped bearer token (`reader`, `ingester`, or `admin`)"))
+                        .build(),
+                ),
+            );
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct ProblemDetails {
@@ -222,6 +242,9 @@ pub struct IngestResponse {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Cadastrum API", version = "0.1.0", description = "Read-only operational entity and enrichment catalog API.", license(name = "Apache-2.0")),
+    servers((url = "https://cadastrum.example.internal", description = "Cadastrum API server")),
+    modifiers(&SecurityAddon),
+    security(("bearerAuth" = [])),
     paths(
         crate::healthz,
         crate::readyz,

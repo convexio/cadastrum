@@ -5,31 +5,51 @@ info:
   license:
     name: Apache-2.0
   version: 0.1.0
+servers:
+- url: https://cadastrum.example.internal
+  description: Cadastrum API server
 paths:
   /api/v1/admin/prune:
     post:
       tags:
-      - crate
+      - Admin
+      summary: Prune expired snapshots and change-log rows per retention policy.
       operationId: admin_prune
       responses:
         '200':
+          description: Number of pruned change-log rows
           content:
             application/json:
               schema: {}
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/admin/reconcile:
     post:
       tags:
-      - crate
+      - Admin
+      summary: Trigger an immediate reconciliation and enrichment bundle publication.
       operationId: admin_reconcile
       responses:
         '200':
+          description: Reconciliation outcome
           content:
             application/json:
               schema: {}
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/admin/sync:
     post:
       tags:
-      - crate
+      - Admin
+      summary: Trigger an immediate pull connector sync run.
       operationId: admin_sync
       parameters:
       - name: source
@@ -40,14 +60,22 @@ paths:
           type: string
       responses:
         '200':
+          description: Pull connector sync run results
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SyncRunResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/changes:
     get:
       tags:
-      - crate
+      - Governance
+      summary: List recent entity change-log records.
       operationId: list_changes
       parameters:
       - name: limit
@@ -59,13 +87,21 @@ paths:
           format: int64
       responses:
         '200':
+          description: Recent entity change log
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/ChangeDto'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '500':
+          description: Internal store error
           content:
             application/json:
               schema:
@@ -73,7 +109,8 @@ paths:
   /api/v1/drifts:
     get:
       tags:
-      - crate
+      - Governance
+      summary: List desired-vs-actual configuration drifts in the active snapshot.
       operationId: list_drifts
       parameters:
       - name: limit
@@ -85,13 +122,21 @@ paths:
           format: int64
       responses:
         '200':
+          description: Desired vs actual configuration drifts
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/DriftDto'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '500':
+          description: Internal store error
           content:
             application/json:
               schema:
@@ -99,7 +144,8 @@ paths:
   /api/v1/enrichment/{name}:
     get:
       tags:
-      - crate
+      - Enrichment
+      summary: Download a compiled Vector enrichment bundle.
       operationId: get_enrichment_bundle
       parameters:
       - name: name
@@ -113,7 +159,14 @@ paths:
           description: Compiled enrichment bundle
         '304':
           description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '404':
+          description: Unknown enrichment bundle or no active snapshot
           content:
             application/json:
               schema:
@@ -121,7 +174,8 @@ paths:
   /api/v1/entities:
     get:
       tags:
-      - crate
+      - Catalog
+      summary: Search and paginate entities in the active snapshot.
       operationId: list_entities
       parameters:
       - name: q
@@ -170,11 +224,19 @@ paths:
           format: int64
       responses:
         '200':
+          description: Paginated catalog entities
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/EntityListResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '500':
+          description: Internal store error
           content:
             application/json:
               schema:
@@ -182,7 +244,8 @@ paths:
   /api/v1/entities/{id}:
     get:
       tags:
-      - crate
+      - Catalog
+      summary: Fetch full entity detail including provenance, edges, services, and drifts.
       operationId: get_entity
       parameters:
       - name: id
@@ -193,11 +256,19 @@ paths:
           type: string
       responses:
         '200':
+          description: Entity detail with provenance, edges, and drifts
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/EntityDetailResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '404':
+          description: Entity not found
           content:
             application/json:
               schema:
@@ -205,7 +276,8 @@ paths:
   /api/v1/entities/{id}/blast-radius:
     get:
       tags:
-      - crate
+      - Topology
+      summary: Compute downstream blast radius for an entity.
       operationId: get_entity_blast_radius
       parameters:
       - name: id
@@ -216,14 +288,28 @@ paths:
           type: string
       responses:
         '200':
+          description: Computed downstream blast radius
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/BlastRadiusDto'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: No active snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/imports:
     get:
       tags:
-      - crate
+      - Governance
+      summary: List recent source import runs.
       operationId: list_imports
       parameters:
       - name: limit
@@ -235,13 +321,21 @@ paths:
           format: int64
       responses:
         '200':
+          description: Recent source import runs
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/ImportSummaryDto'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '500':
+          description: Internal store error
           content:
             application/json:
               schema:
@@ -249,7 +343,8 @@ paths:
   /api/v1/ingest/{source}:
     post:
       tags:
-      - crate
+      - Ingest
+      summary: Push a source import payload and trigger reconciliation.
       operationId: ingest_source
       parameters:
       - name: source
@@ -260,11 +355,19 @@ paths:
           type: string
       responses:
         '200':
+          description: Import accepted and reconciled
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/IngestResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '422':
+          description: Import rejected by blast-radius guard
           content:
             application/json:
               schema:
@@ -272,7 +375,8 @@ paths:
   /api/v1/quality:
     get:
       tags:
-      - crate
+      - Governance
+      summary: List catalog data quality issues in the active snapshot.
       operationId: list_quality
       parameters:
       - name: limit
@@ -284,13 +388,21 @@ paths:
           format: int64
       responses:
         '200':
+          description: Catalog data quality issues
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/QualityIssueDto'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '500':
+          description: Internal store error
           content:
             application/json:
               schema:
@@ -298,7 +410,8 @@ paths:
   /api/v1/services:
     get:
       tags:
-      - crate
+      - Catalog
+      summary: List business services in the active snapshot.
       operationId: list_services
       parameters:
       - name: limit
@@ -317,13 +430,21 @@ paths:
           format: int64
       responses:
         '200':
+          description: Catalog business services
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/ServiceDto'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '500':
+          description: Internal store error
           content:
             application/json:
               schema:
@@ -331,7 +452,8 @@ paths:
   /api/v1/snapshots:
     get:
       tags:
-      - crate
+      - Snapshots
+      summary: List recent catalog snapshots.
       operationId: list_snapshots
       parameters:
       - name: limit
@@ -343,13 +465,21 @@ paths:
           format: int64
       responses:
         '200':
+          description: Recent snapshot history
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/SnapshotSummaryDto'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '500':
+          description: Internal store error
           content:
             application/json:
               schema:
@@ -357,15 +487,24 @@ paths:
   /api/v1/snapshots/active:
     get:
       tags:
-      - crate
+      - Snapshots
+      summary: Return metadata for the currently active catalog snapshot.
       operationId: get_active_snapshot
       responses:
         '200':
+          description: Active catalog snapshot metadata
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ActiveSnapshotDto'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '404':
+          description: No active snapshot
           content:
             application/json:
               schema:
@@ -373,7 +512,8 @@ paths:
   /api/v1/snapshots/active/excubio:
     get:
       tags:
-      - crate
+      - Snapshots
+      summary: Export active snapshot graph and metadata for Excubio.
       operationId: export_excubio_snapshot
       parameters:
       - name: format
@@ -384,12 +524,20 @@ paths:
           type: string
       responses:
         '200':
+          description: Full active snapshot export for Excubio
           content:
             application/json:
               schema: {}
         '304':
           description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '404':
+          description: No active snapshot
           content:
             application/json:
               schema:
@@ -397,7 +545,8 @@ paths:
   /api/v1/snapshots/active/hosts:
     get:
       tags:
-      - crate
+      - Snapshots
+      summary: Export active hosts for Strataplane inventory sync.
       operationId: export_hosts
       parameters:
       - name: class
@@ -408,6 +557,7 @@ paths:
           type: string
       responses:
         '200':
+          description: Host inventory export
           content:
             application/json:
               schema:
@@ -416,10 +566,17 @@ paths:
                   $ref: '#/components/schemas/HostExportDto'
         '304':
           description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/snapshots/diff:
     get:
       tags:
-      - crate
+      - Snapshots
+      summary: Diff entities, drifts, and quality issues between two snapshots.
       operationId: diff_snapshots
       parameters:
       - name: from
@@ -438,16 +595,25 @@ paths:
           format: int64
       responses:
         '200':
+          description: Entity, drift, and quality diff between snapshots
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SnapshotDiffDto'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '404':
+          description: Snapshot not found or expired
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '500':
+          description: Internal store error
           content:
             application/json:
               schema:
@@ -455,7 +621,8 @@ paths:
   /api/v1/targets/{name}:
     get:
       tags:
-      - crate
+      - Enrichment
+      summary: Resolve a configured monitoring target view.
       operationId: get_targets
       parameters:
       - name: name
@@ -466,13 +633,23 @@ paths:
           type: string
       responses:
         '200':
+          description: Resolved target view rows
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/TargetDto'
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '404':
+          description: Unknown target view
           content:
             application/json:
               schema:
@@ -480,7 +657,8 @@ paths:
   /api/v1/topology/probable-causes:
     post:
       tags:
-      - crate
+      - Topology
+      summary: Rank probable upstream root causes for a set of impacted entities.
       operationId: post_probable_causes
       requestBody:
         content:
@@ -490,39 +668,71 @@ paths:
         required: true
       responses:
         '200':
+          description: Ranked probable upstream root causes
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/ProbableCauseDto'
-  /healthz:
-    get:
-      tags:
-      - crate
-      operationId: healthz
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HealthResponse'
-  /readyz:
-    get:
-      tags:
-      - crate
-      operationId: readyz
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HealthResponse'
-        '503':
+        '401':
+          description: Unauthorized
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: No active snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /healthz:
+    get:
+      tags:
+      - Health
+      summary: Liveness probe.
+      operationId: healthz
+      responses:
+        '200':
+          description: Process is alive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '400':
+          description: Malformed request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+      security: []
+  /readyz:
+    get:
+      tags:
+      - Health
+      summary: Readiness probe checking PostgreSQL connectivity.
+      operationId: readyz
+      responses:
+        '200':
+          description: Database is reachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '400':
+          description: Malformed request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+      security: []
 components:
   schemas:
     ActiveSnapshotDto:
@@ -1097,3 +1307,11 @@ components:
             type: string
           propertyNames:
             type: string
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+      description: Scoped bearer token (`reader`, `ingester`, or `admin`)
+security:
+- bearerAuth: []
