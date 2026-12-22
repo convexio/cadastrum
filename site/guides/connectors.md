@@ -132,8 +132,10 @@ curl -fsS -X POST \
   "https://cadastrum.example.internal/api/v1/admin/sync?source=infoblox"
 ```
 
-Recent source import runs and failure diagnostics are available at
-`GET /api/v1/imports` and in `catalog_v1.snapshot_health`.
+Use `GET /api/v1/imports` to inspect recent import runs and failures by source.
+`catalog_v1.snapshot_health` returns one row for the active snapshot.
+It counts accepted imports (`accepted_sources`) and reports the latest
+accepted import's completion time (`latest_import_at`) across all sources.
 
 ## Push ingestion API
 

@@ -64,8 +64,10 @@ export CADASTRUM_DATABASE_URL="postgres://cadastrum:secret@db.example.internal:5
 cadastrum migrate -c /etc/cadastrum/cadastrum.toml
 ```
 
-This initializes the internal `cadastrum` schema, the stable read-only
-`catalog_v1` SQL views (`security_invoker`), and the `cadastrum_reader` role.
+The migration creates the internal `cadastrum` schema and read-only
+`catalog_v1` views that run with their owner's privileges. It grants
+`cadastrum_reader` `USAGE` on `catalog_v1` and `SELECT` on its views,
+with no direct access to `cadastrum.*`.
 
 ### 3. Run an offline reconciliation dry-run
 

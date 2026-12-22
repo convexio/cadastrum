@@ -55,10 +55,10 @@ flowchart LR
   placeholder rejection, intra-source collision quarantine, and blast-radius
   guards (`min_entities`, `max_entities`, `max_change_pct`) keep active
   snapshots predictable and safe.
-- **PostgreSQL 18 native views (`catalog_v1.*`):** Stable `security_invoker`
-  read-only SQL views granted to `cadastrum_reader` let Grafana, psql, and BI
-  tools query entities, edges, services, provenance, drift, and quality issues
-  directly with standard PostgreSQL drivers.
+- **PostgreSQL 18 native views (`catalog_v1.*`):** Read-only views run with
+  their owner's privileges. Grafana, psql, and BI tools can use the
+  `cadastrum_reader` role to query these views without direct access to
+  `cadastrum.*`.
 - **Deterministic enrichment bundles:** Compiles checksummed, TTL-bounded CSV
   and role-aware JSON v1 lookup artifacts with ambiguity suppression for
   Vector, Logstash, OpenTelemetry Collector, and Grafana Alloy — served over

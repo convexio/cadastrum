@@ -7,7 +7,7 @@ Cadastrum is a read-only multi-source operational entity and enrichment catalog 
 1. **Read-only catalog, never a writable CMDB:** Upstream systems of record (ITSM/CMDB, directories, IPAM, automation controllers, Kubernetes, Git) remain authoritative. Cadastrum ingests, reconciles, tracks provenance and desired-vs-actual drift, and exposes data-quality findings.
 2. **Deterministic reconciliation:** Multi-source observations merge transitively on exact identity keys (`fqdn`, `serial`, `vm-uuid`, `ref`). `ip` and short `host` remain non-merging lookup aliases. Placeholder strings are rejected. Intra-source collisions are quarantined as ambiguities instead of silently merged.
 3. **Fail-closed blast-radius guards:** Source imports and merged snapshots enforce `min_entities`, `max_entities`, and `max_change_pct`. Truncated, unreachable, cyclic, or anomalous runs reject the candidate and preserve the active snapshot.
-4. **PostgreSQL 18 native:** Internal state lives in schema `cadastrum`; stable read-only views live in schema `catalog_v1` (`security_invoker`, granted exclusively to `cadastrum_reader`) so Grafana and BI tools query Cadastrum directly with standard PostgreSQL drivers.
+4. **PostgreSQL 18 native:** The stable read-only views in `catalog_v1` run with their owner's privileges. The `cadastrum_reader` role has `USAGE` on `catalog_v1` and `SELECT` on its views, so Grafana and BI tools can query the catalog without direct access to `cadastrum.*`.
 5. **Zero environment coupling:** All source schemas, SQL queries, directory DNs, attribute precedence rules, and enrichment projections are declarative TOML configuration.
 
 ## 2. Crate Layout
