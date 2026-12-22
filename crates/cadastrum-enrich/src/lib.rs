@@ -186,6 +186,37 @@ pub fn compile_bundle(
                 }
             }
 
+            // Emit destination tuples (`destination|<proto>|<ip>|<port>`) for entities declaring
+            // listeners/service_ports (e.g. `tcp:443,tcp:8443` or `443`) on unambiguous IPs.
+            for (eid, ips) in &entity_ips {
+                let ent = &snapshot.rows.entities[*eid];
+                let Some(raw_ports) = ent.attrs.get("service_ports").or_else(|| ent.attrs.get("listeners")) else {
+                    continue;
+                };
+                let parsed_ports: Vec<(String, String)> = raw_ports
+                    .split([',', ';', ' '])
+                    .filter_map(|tok| {
+                        let t = tok.trim();
+                        if t.is_empty() {
+                            return None;
+                        }
+                        if let Some((proto, port)) = t.split_once(':') {
+                            Some((proto.trim().to_lowercase(), port.trim().to_owned()))
+                        } else {
+                            Some(("tcp".to_owned(), t.to_owned()))
+                        }
+                    })
+                    .filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit()) && !port.is_empty())
+                    .collect();
+                for ip in ips {
+                    if ip_to_entities.get(ip).is_some_and(|owners| owners.len() == 1) {
+                        for (proto, port) in &parsed_ports {
+                            entries.insert(format!("destination|{proto}|{ip}|{port}"), entity_enrichment_json(eid, ent, &entity_services));
+                        }
+                    }
+                }
+            }
+
             let entry_count = entries.len();
             let payload = serde_json::json!({
                 "__cadastrum_metadata__": {
@@ -275,6 +306,106 @@ pub fn build_deterministic_oci_layer(bundle: &CompiledBundle) -> Result<Vec<u8>,
     Ok(gz)
 }
 
+/// Pushes a compiled enrichment bundle as a deterministic OCI artifact (OCI Distribution v2)
+/// to `target` (e.g. `https://registry.internal/org/repo:tag` or `oci://registry.internal/org/repo:tag`).
+/// Returns the pushed manifest digest (`sha256:...`).
+pub async fn push_oci_bundle(target: &str, bundle: &CompiledBundle, bearer_token: Option<&str>) -> Result<String, EnrichError> {
+    let trimmed = target.trim().strip_prefix("oci://").unwrap_or(target.trim());
+    let (scheme, rest) = if let Some(s) = trimmed.strip_prefix("http://") {
+        ("http", s)
+    } else if let Some(s) = trimmed.strip_prefix("https://") {
+        ("https", s)
+    } else {
+        ("https", trimmed)
+    };
+    let (host, path_and_tag) = rest.split_once('/').ok_or_else(|| EnrichError::Oci(format!("invalid OCI target '{target}': expected <host>/<repo>:<tag>")))?;
+    let (repo, tag) = path_and_tag.rsplit_once(':').unwrap_or((path_and_tag, "latest"));
+    let base = format!("{scheme}://{host}/v2/{repo}");
+
+    let layer_bytes = build_deterministic_oci_layer(bundle)?;
+    let layer_digest = format!("sha256:{}", hex::encode(Sha256::digest(&layer_bytes)));
+    let config_bytes = serde_json::to_vec(&serde_json::json!({
+        "bundle": bundle.name,
+        "generation": bundle.generation,
+        "sha256": bundle.sha256,
+        "expires_at": bundle.expires_at,
+    }))?;
+    let config_digest = format!("sha256:{}", hex::encode(Sha256::digest(&config_bytes)));
+
+    let client =
+        reqwest::Client::builder().user_agent(concat!("cadastrum/", env!("CARGO_PKG_VERSION"))).build().map_err(|e| EnrichError::Oci(e.to_string()))?;
+
+    upload_oci_blob(&client, &base, &config_digest, &config_bytes, bearer_token).await?;
+    upload_oci_blob(&client, &base, &layer_digest, &layer_bytes, bearer_token).await?;
+
+    let manifest = serde_json::json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "artifactType": "application/vnd.convexio.cadastrum.enrichment.v1",
+        "config": {
+            "mediaType": "application/vnd.convexio.cadastrum.enrichment.config.v1+json",
+            "digest": config_digest,
+            "size": config_bytes.len(),
+        },
+        "layers": [{
+            "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+            "digest": layer_digest,
+            "size": layer_bytes.len(),
+        }],
+        "annotations": {
+            "org.opencontainers.image.title": bundle.name,
+            "io.convexio.cadastrum.generation": bundle.generation.to_string(),
+            "io.convexio.cadastrum.sha256": bundle.sha256,
+        }
+    });
+    let manifest_bytes = serde_json::to_vec(&manifest)?;
+    let manifest_digest = format!("sha256:{}", hex::encode(Sha256::digest(&manifest_bytes)));
+
+    let mut req = client.put(format!("{base}/manifests/{tag}")).header("content-type", "application/vnd.oci.image.manifest.v1+json").body(manifest_bytes);
+    if let Some(tok) = bearer_token {
+        req = req.bearer_auth(tok);
+    }
+    let resp = req.send().await.map_err(|e| EnrichError::Oci(e.to_string()))?;
+    if !resp.status().is_success() {
+        let code = resp.status().as_u16();
+        let txt = resp.text().await.unwrap_or_default();
+        return Err(EnrichError::Oci(format!("manifest PUT failed ({code}): {txt}")));
+    }
+    Ok(manifest_digest)
+}
+
+async fn upload_oci_blob(client: &reqwest::Client, base: &str, digest: &str, data: &[u8], bearer_token: Option<&str>) -> Result<(), EnrichError> {
+    let mut init = client.post(format!("{base}/blobs/uploads/"));
+    if let Some(tok) = bearer_token {
+        init = init.bearer_auth(tok);
+    }
+    let init_resp = init.send().await.map_err(|e| EnrichError::Oci(e.to_string()))?;
+    if !init_resp.status().is_success() {
+        return Err(EnrichError::Oci(format!("blob upload init failed ({})", init_resp.status().as_u16())));
+    }
+    let location = init_resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| EnrichError::Oci("OCI registry missing Location header on upload init".into()))?;
+    let upload_url = if location.starts_with("http://") || location.starts_with("https://") {
+        location.to_owned()
+    } else {
+        let origin = base.split("/v2/").next().unwrap_or(base);
+        format!("{origin}{location}")
+    };
+    let sep = if upload_url.contains('?') { '&' } else { '?' };
+    let mut put = client.put(format!("{upload_url}{sep}digest={digest}")).header("content-type", "application/octet-stream").body(data.to_vec());
+    if let Some(tok) = bearer_token {
+        put = put.bearer_auth(tok);
+    }
+    let put_resp = put.send().await.map_err(|e| EnrichError::Oci(e.to_string()))?;
+    if !put_resp.status().is_success() {
+        return Err(EnrichError::Oci(format!("blob PUT failed ({})", put_resp.status().as_u16())));
+    }
+    Ok(())
+}
+
 fn append_deterministic_file<W: Write>(tar: &mut tar::Builder<W>, path: &str, data: &[u8]) -> Result<(), EnrichError> {
     let mut header = tar::Header::new_gnu();
     header.set_size(data.len() as u64);
@@ -299,11 +430,13 @@ mod tests {
         let mut e1 = EntityRecord::new("h1", "app1.example.internal");
         e1.class = Some("host".into());
         e1.owner_group_or_set("team-a");
+        e1.attrs.insert("service_ports".into(), "tcp:443,udp:514".into());
         let mut e2 = EntityRecord::new("h2", "app2.example.internal");
         e2.class = Some("host".into());
         imp.entities.push(e1);
         imp.entities.push(e2);
         imp.aliases.push(AliasRecord { entity_id: "h1".into(), alias: "10.0.0.1".into(), kind: "ip".into() });
+        imp.aliases.push(AliasRecord { entity_id: "h1".into(), alias: "10.0.0.50".into(), kind: "ip".into() });
         imp.aliases.push(AliasRecord { entity_id: "h2".into(), alias: "10.0.0.1".into(), kind: "ip".into() });
         imp.aliases.push(AliasRecord { entity_id: "h1".into(), alias: "app1.example.internal".into(), kind: "fqdn".into() });
 
@@ -321,7 +454,12 @@ mod tests {
         };
         let bundle = compile_bundle(&cfg, 7, &snap, "2026-12-21T00:00:00Z", "2026-12-21T00:30:00Z").unwrap();
         assert_eq!(bundle.suppressed_ambiguous_ips, 1);
-        assert_eq!(bundle.entry_count, 1); // host|app1.example.internal only
+        // 10.0.0.50 (unambiguous) + host|app1.example.internal + destination|tcp|10.0.0.50|443 + destination|udp|10.0.0.50|514
+        assert_eq!(bundle.entry_count, 4);
+        let parsed: serde_json::Value = serde_json::from_slice(&bundle.bytes).unwrap();
+        assert!(parsed["entries"]["destination|tcp|10.0.0.50|443"].is_object());
+        assert!(parsed["entries"]["destination|udp|10.0.0.50|514"].is_object());
+        assert!(parsed["entries"]["destination|tcp|10.0.0.1|443"].is_null()); // ambiguous IP never emits destination tuple!
 
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("hosts.json");
@@ -331,6 +469,53 @@ mod tests {
         let layer1 = build_deterministic_oci_layer(&bundle).unwrap();
         let layer2 = build_deterministic_oci_layer(&bundle).unwrap();
         assert_eq!(layer1, layer2);
+    }
+
+    #[tokio::test]
+    async fn pushes_deterministic_oci_artifact_to_distribution_v2_registry() {
+        use axum::http::{StatusCode, header};
+        use axum::routing::{post, put};
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+
+        let manifests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let manifests_clone = Arc::clone(&manifests);
+
+        let app = axum::Router::new()
+            .route(
+                "/v2/convexio/enrichment/blobs/uploads/",
+                post(|| async { (StatusCode::ACCEPTED, [(header::LOCATION, "/v2/convexio/enrichment/blobs/uploads/u1")]) }),
+            )
+            .route("/v2/convexio/enrichment/blobs/uploads/u1", put(|| async { StatusCode::CREATED }))
+            .route(
+                "/v2/convexio/enrichment/manifests/v1",
+                put(move |body: String| {
+                    let manifests = Arc::clone(&manifests_clone);
+                    async move {
+                        manifests.lock().await.push(body);
+                        StatusCode::CREATED
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let bundle = CompiledBundle {
+            name: "network-assets".into(),
+            format: EnrichmentFormat::JsonV1,
+            content_type: "application/json".into(),
+            generation: 1,
+            sha256: "abc123".into(),
+            generated_at: "2026-12-22T00:00:00Z".into(),
+            expires_at: "2026-12-22T01:00:00Z".into(),
+            entry_count: 1,
+            suppressed_ambiguous_ips: 0,
+            bytes: br#"{"entries":{}}"#.to_vec(),
+        };
+        let digest = push_oci_bundle(&format!("http://{addr}/convexio/enrichment:v1"), &bundle, Some("tok")).await.unwrap();
+        assert!(digest.starts_with("sha256:"));
+        assert_eq!(manifests.lock().await.len(), 1);
     }
 
     trait Helper {

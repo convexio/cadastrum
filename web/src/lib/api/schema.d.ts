@@ -212,6 +212,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/snapshots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_snapshots"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/snapshots/active": {
         parameters: {
             query?: never;
@@ -252,6 +268,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["export_hosts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/snapshots/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["diff_snapshots"];
         put?: never;
         post?: never;
         delete?: never;
@@ -385,6 +417,12 @@ export interface components {
             services: string[];
             drifts: components["schemas"]["DriftDto"][];
         };
+        EntityDiffEntryDto: {
+            entity_id: string;
+            name: string;
+            class: string;
+            changed_fields: string[];
+        };
         EntityDto: {
             id: string;
             name: string;
@@ -481,6 +519,28 @@ export interface components {
             attrs: {
                 [key: string]: string;
             };
+        };
+        SnapshotDiffDto: {
+            /** Format: int64 */
+            from_number: number;
+            /** Format: int64 */
+            to_number: number;
+            added: components["schemas"]["EntityDiffEntryDto"][];
+            removed: components["schemas"]["EntityDiffEntryDto"][];
+            updated: components["schemas"]["EntityDiffEntryDto"][];
+            /** Format: int64 */
+            drift_delta: number;
+            /** Format: int64 */
+            quality_delta: number;
+        };
+        SnapshotSummaryDto: {
+            id: string;
+            /** Format: int64 */
+            number: number;
+            state: string;
+            activated_at?: string | null;
+            counts: unknown;
+            changes: unknown;
         };
         SourceSyncResult: {
             source: string;
@@ -885,6 +945,36 @@ export interface operations {
             };
         };
     };
+    list_snapshots: {
+        parameters: {
+            query?: {
+                /** @description Max snapshots to return */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnapshotSummaryDto"][];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     get_active_snapshot: {
         parameters: {
             query?: never;
@@ -914,7 +1004,10 @@ export interface operations {
     };
     export_excubio_snapshot: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional format: json (default) or ndjson.zst */
+                format?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -929,6 +1022,13 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Not Modified */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -941,7 +1041,10 @@ export interface operations {
     };
     export_hosts: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Comma-separated entity classes */
+                class?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -954,6 +1057,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostExportDto"][];
+                };
+            };
+            /** @description Not Modified */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    diff_snapshots: {
+        parameters: {
+            query: {
+                /** @description Base snapshot sequence number */
+                from: number;
+                /** @description Target snapshot sequence number */
+                to: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnapshotDiffDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
         };

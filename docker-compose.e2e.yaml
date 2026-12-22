@@ -13,6 +13,16 @@ services:
       timeout: 2s
       retries: 20
 
+  openldap:
+    image: docker.io/osixia/openldap:1.5.0
+    environment:
+      LDAP_ORGANISATION: "Example Org"
+      LDAP_DOMAIN: "example.internal"
+      LDAP_ADMIN_PASSWORD: "${OPENLDAP_ADMIN_PASSWORD:-e2e-ldap-admin}"
+      LDAP_TLS: "false"
+    ports:
+      - "127.0.0.1:13890:389"
+
   cadastrum:
     build:
       context: .
@@ -20,16 +30,47 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      openldap:
+        condition: service_started
     environment:
       CADASTRUM_DATABASE_URL: postgres://postgres:cadastrum-e2e-password@postgres:5432/cadastrum
       CADASTRUM_READER_TOKEN: ${CADASTRUM_READER_TOKEN:-local-dev-reader}
       CADASTRUM_INGESTER_TOKEN: ${CADASTRUM_INGESTER_TOKEN:-local-dev-ingester}
       CADASTRUM_ADMIN_TOKEN: ${CADASTRUM_ADMIN_TOKEN:-local-dev-admin}
+      OPENLDAP_ADMIN_PASSWORD: "${OPENLDAP_ADMIN_PASSWORD:-e2e-ldap-admin}"
     volumes:
       - ./examples/cadastrum-e2e.toml:/etc/cadastrum/cadastrum.toml:ro
-      - enrichment-data:/var/lib/cadastrum/enrichment
+      - ${E2E_ENRICH_DIR:-./.e2e-enrichment}:/var/lib/cadastrum/enrichment
     ports:
       - "127.0.0.1:18080:8080"
 
+  vector:
+    image: docker.io/timberio/vector:0.46.1-alpine
+    profiles: ["pipeline"]
+    command: ["--config", "/etc/vector/vector.yaml"]
+    volumes:
+      - ./examples/e2e/vector.yaml:/etc/vector/vector.yaml:ro
+      - ${E2E_ENRICH_DIR:-./.e2e-enrichment}:/var/lib/cadastrum/enrichment:ro
+      - vector-out:/tmp/vector-out
+    ports:
+      - "127.0.0.1:18686:8686"
+
+  grafana:
+    image: docker.io/grafana/grafana:11.6.0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-e2e-grafana-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./examples/e2e/grafana-datasource.yaml:/etc/grafana/provisioning/datasources/cadastrum.yaml:ro
+      - ./examples/e2e/grafana-dashboards.yaml:/etc/grafana/provisioning/dashboards/cadastrum.yaml:ro
+      - ./dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:13000:3000"
+
 volumes:
-  enrichment-data:
+  vector-out:

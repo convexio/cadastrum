@@ -477,6 +477,7 @@ dependencies = [
  "utoipa",
  "uuid",
  "yaml_serde",
+ "zstd",
 ]
 
 [[package]]
@@ -501,6 +502,7 @@ dependencies = [
  "cadastrum-core",
  "flate2",
  "hex",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -519,6 +521,7 @@ dependencies = [
  "cadastrum-core",
  "cadastrum-store",
  "futures-util",
+ "ipnet",
  "ldap3",
  "reqwest",
  "serde",

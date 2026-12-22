@@ -66,6 +66,35 @@ pub struct ActiveSnapshotMeta {
     pub report: Option<serde_json::Value>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotSummary {
+    pub id: Uuid,
+    pub number: i64,
+    pub state: String,
+    pub activated_at: Option<String>,
+    pub counts: serde_json::Value,
+    pub changes: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityDiffEntry {
+    pub entity_id: String,
+    pub name: String,
+    pub class: String,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotDiff {
+    pub from_number: i64,
+    pub to_number: i64,
+    pub added: Vec<EntityDiffEntry>,
+    pub removed: Vec<EntityDiffEntry>,
+    pub updated: Vec<EntityDiffEntry>,
+    pub drift_delta: i64,
+    pub quality_delta: i64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct EntityFilter {
     pub q: Option<String>,
@@ -612,6 +641,115 @@ impl Store {
         .await?;
 
         Ok(deleted)
+    }
+
+    /// Lists recent numbered catalog snapshots (active and superseded) newest-first.
+    pub async fn list_snapshots(&self, limit: i64) -> Result<Vec<SnapshotSummary>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, number, state::text AS state, \
+             to_char(activated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS activated_at, \
+             counts, changes \
+             FROM cadastrum.catalog_snapshot \
+             WHERE number IS NOT NULL \
+             ORDER BY number DESC LIMIT $1",
+        )
+        .bind(limit.clamp(1, 200))
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| SnapshotSummary {
+                id: r.get("id"),
+                number: r.get("number"),
+                state: r.get("state"),
+                activated_at: r.get("activated_at"),
+                counts: r.get("counts"),
+                changes: r.get("changes"),
+            })
+            .collect())
+    }
+
+    /// Loads any stored (non-expired) snapshot by its monotonic sequence number.
+    pub async fn load_snapshot_by_number(&self, number: i64) -> Result<Option<MergedSnapshot>, StoreError> {
+        let row = sqlx::query("SELECT state::text AS state, content FROM cadastrum.catalog_snapshot WHERE number = $1")
+            .bind(number)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(r) = row else { return Ok(None) };
+        let blob: Option<Vec<u8>> = r.get("content");
+        if let Some(b) = blob {
+            let raw = zstd::stream::decode_all(b.as_slice())?;
+            return Ok(Some(serde_json::from_slice(&raw)?));
+        }
+        let state: String = r.get("state");
+        if state == "active" {
+            return Ok(Some(self.reconstruct_active_snapshot().await?));
+        }
+        Ok(None)
+    }
+
+    /// Computes a structural entity and quality/drift diff between two stored snapshots.
+    pub async fn diff_snapshots(&self, from_number: i64, to_number: i64) -> Result<Option<SnapshotDiff>, StoreError> {
+        let Some(from_snap) = self.load_snapshot_by_number(from_number).await? else { return Ok(None) };
+        let Some(to_snap) = self.load_snapshot_by_number(to_number).await? else { return Ok(None) };
+
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        let mut updated = Vec::new();
+
+        for (id, to_e) in &to_snap.rows.entities {
+            match from_snap.rows.entities.get(id) {
+                None => added.push(EntityDiffEntry { entity_id: id.clone(), name: to_e.name.clone(), class: to_e.class.clone(), changed_fields: vec![] }),
+                Some(from_e) => {
+                    let mut fields = Vec::new();
+                    if from_e.name != to_e.name {
+                        fields.push("name".into());
+                    }
+                    if from_e.class != to_e.class {
+                        fields.push("class".into());
+                    }
+                    if from_e.state != to_e.state {
+                        fields.push("state".into());
+                    }
+                    if from_e.owner_group != to_e.owner_group {
+                        fields.push("owner_group".into());
+                    }
+                    if from_e.org_path != to_e.org_path {
+                        fields.push("org_path".into());
+                    }
+                    if from_e.attrs != to_e.attrs {
+                        for k in from_e.attrs.keys().chain(to_e.attrs.keys()) {
+                            if from_e.attrs.get(k) != to_e.attrs.get(k) {
+                                let label = format!("attr.{k}");
+                                if !fields.contains(&label) {
+                                    fields.push(label);
+                                }
+                            }
+                        }
+                    }
+                    if !fields.is_empty() {
+                        fields.sort();
+                        updated.push(EntityDiffEntry { entity_id: id.clone(), name: to_e.name.clone(), class: to_e.class.clone(), changed_fields: fields });
+                    }
+                }
+            }
+        }
+        for (id, from_e) in &from_snap.rows.entities {
+            if !to_snap.rows.entities.contains_key(id) {
+                removed.push(EntityDiffEntry { entity_id: id.clone(), name: from_e.name.clone(), class: from_e.class.clone(), changed_fields: vec![] });
+            }
+        }
+
+        Ok(Some(SnapshotDiff {
+            from_number,
+            to_number,
+            added,
+            removed,
+            updated,
+            drift_delta: to_snap.rows.drifts.len() as i64 - from_snap.rows.drifts.len() as i64,
+            quality_delta: to_snap.rows.quality_issues.len() as i64 - from_snap.rows.quality_issues.len() as i64,
+        }))
     }
 
     pub async fn active_snapshot_meta(&self) -> Result<Option<ActiveSnapshotMeta>, StoreError> {

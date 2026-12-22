@@ -30,6 +30,7 @@ hex = "0.4.3"
 http = "1"
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "server-auto", "server-graceful", "service"] }
+ipnet = "2.11"
 jiff = { version = "0.2.39", features = ["serde", "tzdb-bundle-always"] }
 ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-aws-lc-rs"] }
 memory-serve = "2.4.0"

@@ -29,6 +29,35 @@ pub struct ActiveSnapshotDto {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SnapshotSummaryDto {
+    pub id: String,
+    pub number: i64,
+    pub state: String,
+    pub activated_at: Option<String>,
+    pub counts: serde_json::Value,
+    pub changes: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct EntityDiffEntryDto {
+    pub entity_id: String,
+    pub name: String,
+    pub class: String,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SnapshotDiffDto {
+    pub from_number: i64,
+    pub to_number: i64,
+    pub added: Vec<EntityDiffEntryDto>,
+    pub removed: Vec<EntityDiffEntryDto>,
+    pub updated: Vec<EntityDiffEntryDto>,
+    pub drift_delta: i64,
+    pub quality_delta: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct EntityDto {
     pub id: String,
     pub name: String,
@@ -197,6 +226,8 @@ pub struct IngestResponse {
         crate::healthz,
         crate::readyz,
         crate::get_active_snapshot,
+        crate::list_snapshots,
+        crate::diff_snapshots,
         crate::export_hosts,
         crate::export_excubio_snapshot,
         crate::list_entities,
@@ -219,6 +250,9 @@ pub struct IngestResponse {
         ProblemDetails,
         HealthResponse,
         ActiveSnapshotDto,
+        SnapshotSummaryDto,
+        EntityDiffEntryDto,
+        SnapshotDiffDto,
         EntityDto,
         EntityListResponse,
         AliasDto,

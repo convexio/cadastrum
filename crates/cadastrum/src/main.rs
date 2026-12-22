@@ -279,9 +279,9 @@ async fn run(cli: Cli) -> Result<(), (u8, String)> {
             let Some((meta, snap)) = store.load_active_snapshot().await.map_err(|e| (1, e.to_string()))? else {
                 return Err((3, "no active snapshot".into()));
             };
-            let now = Timestamp::now();
-            let exp = now + jiff::SignedDuration::from_secs(bcfg.ttl_seconds as i64);
-            let compiled = compile_bundle(bcfg, meta.number, &snap, &now.to_string(), &exp.to_string()).map_err(|e| (3, e.to_string()))?;
+            let generated_at = meta.activated_at.parse::<Timestamp>().unwrap_or_else(|_| Timestamp::now());
+            let exp = generated_at + jiff::SignedDuration::from_secs(bcfg.ttl_seconds as i64);
+            let compiled = compile_bundle(bcfg, meta.number, &snap, &generated_at.to_string(), &exp.to_string()).map_err(|e| (3, e.to_string()))?;
             if let Some(target) = out.or_else(|| bcfg.output_path.as_ref().map(PathBuf::from)) {
                 let written = write_atomic(&compiled, &target).map_err(|e| (1, e.to_string()))?;
                 println!(

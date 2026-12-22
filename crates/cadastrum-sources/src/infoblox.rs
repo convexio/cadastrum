@@ -2,9 +2,11 @@
 //! paging, network-view filtering, extensible attributes, and glob exclusions.
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 
 use async_trait::async_trait;
 use cadastrum_core::{AliasRecord, EntityRecord, EntityState, Import, SourceConfig};
+use ipnet::IpNet;
 
 use crate::http_client::{build_http_client, get_json, glob_match, opt_str, opt_str_list, opt_u64, resolve_base_url};
 use crate::{ConnectorError, FetchOutput, SourceConnector};
@@ -28,6 +30,13 @@ impl SourceConnector for InfobloxConnector {
             object_types = vec!["record:host".into(), "ipv4address".into()];
         }
         let exclude_globs = opt_str_list(cfg, "exclude_globs");
+        let cidr_allowlist: Vec<IpNet> = opt_str_list(cfg, "cidr_allowlist")
+            .into_iter()
+            .map(|c| {
+                c.parse::<IpNet>()
+                    .map_err(|e| ConnectorError::Config { source_name: cfg.name.clone(), message: format!("invalid cidr_allowlist entry '{c}': {e}") })
+            })
+            .collect::<Result<_, _>>()?;
         let base_str = base.as_str().trim_end_matches('/');
 
         let mut import = Import::default();
@@ -55,9 +64,9 @@ impl SourceConnector for InfobloxConnector {
 
                     for item in &items {
                         if obj_type == "record:host" {
-                            parse_host_record(item, view, &exclude_globs, &mut import);
+                            parse_host_record(item, view, &exclude_globs, &cidr_allowlist, &mut import);
                         } else {
-                            parse_ipv4_record(item, view, &exclude_globs, &mut import);
+                            parse_ipv4_record(item, view, &exclude_globs, &cidr_allowlist, &mut import);
                         }
                     }
 
@@ -93,11 +102,27 @@ fn parse_extattrs(item: &serde_json::Value) -> BTreeMap<String, String> {
     attrs
 }
 
-fn parse_host_record(item: &serde_json::Value, view: &str, exclude_globs: &[String], import: &mut Import) {
+pub fn ip_allowed(ip: &str, cidr_allowlist: &[IpNet]) -> bool {
+    if cidr_allowlist.is_empty() {
+        return true;
+    }
+    let Ok(addr) = ip.parse::<IpAddr>() else { return false };
+    cidr_allowlist.iter().any(|net| net.contains(&addr))
+}
+
+fn parse_host_record(item: &serde_json::Value, view: &str, exclude_globs: &[String], cidr_allowlist: &[IpNet], import: &mut Import) {
     let Some(name) = item.get("name").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
         return;
     };
     if exclude_globs.iter().any(|g| glob_match(g, name)) {
+        return;
+    }
+    let ips: Vec<&str> = item
+        .get("ipv4addrs")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| arr.iter().filter_map(|a| a.get("ipv4addr").and_then(serde_json::Value::as_str)).collect())
+        .unwrap_or_default();
+    if !cidr_allowlist.is_empty() && !ips.iter().any(|ip| ip_allowed(ip, cidr_allowlist)) {
         return;
     }
     let id = item.get("_ref").and_then(serde_json::Value::as_str).map(ToOwned::to_owned).unwrap_or_else(|| format!("host:{view}:{name}"));
@@ -137,7 +162,7 @@ fn parse_host_record(item: &serde_json::Value, view: &str, exclude_globs: &[Stri
     });
 }
 
-fn parse_ipv4_record(item: &serde_json::Value, view: &str, exclude_globs: &[String], import: &mut Import) {
+fn parse_ipv4_record(item: &serde_json::Value, view: &str, exclude_globs: &[String], cidr_allowlist: &[IpNet], import: &mut Import) {
     let status = item.get("status").and_then(serde_json::Value::as_str).unwrap_or("USED");
     if status.eq_ignore_ascii_case("UNUSED") {
         return;
@@ -145,6 +170,9 @@ fn parse_ipv4_record(item: &serde_json::Value, view: &str, exclude_globs: &[Stri
     let Some(ip) = item.get("ip_address").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
         return;
     };
+    if !ip_allowed(ip, cidr_allowlist) {
+        return;
+    }
     let names: Vec<String> = item
         .get("names")
         .and_then(serde_json::Value::as_array)

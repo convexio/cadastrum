@@ -17,12 +17,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use cadastrum_core::{BlastGuards, CadastrumConfig, Import, SourceKind, TopologyGraph};
-use cadastrum_enrich::{compile_bundle, write_atomic};
+use cadastrum_enrich::{compile_bundle, push_oci_bundle, write_atomic};
 use cadastrum_store::{EntityFilter, ImportOutcome, MergeOutcome, Store};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
 use jiff::Timestamp;
 use serde::Deserialize;
+use sha2::Digest;
 use tower::Service;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
@@ -32,9 +33,9 @@ use crate::auth::{AuthState, Scope};
 use crate::mcp::{JsonRpcRequest, handle_mcp};
 use crate::metrics::{Metrics, SourceOutcomeLabels};
 use crate::openapi::{
-    ActiveSnapshotDto, AliasDto, ApiDoc, BlastRadiusDto, ChangeDto, DriftDto, EdgeDto, EntityDetailResponse, EntityDto, EntityListResponse, HealthResponse,
-    HostExportDto, ImportSummaryDto, IngestResponse, ProbableCauseDto, ProbableCausesRequest, ProblemDetails, ProvenanceRecordDto, QualityIssueDto, ServiceDto,
-    TargetDto,
+    ActiveSnapshotDto, AliasDto, ApiDoc, BlastRadiusDto, ChangeDto, DriftDto, EdgeDto, EntityDetailResponse, EntityDiffEntryDto, EntityDto, EntityListResponse,
+    HealthResponse, HostExportDto, ImportSummaryDto, IngestResponse, ProbableCauseDto, ProbableCausesRequest, ProblemDetails, ProvenanceRecordDto,
+    QualityIssueDto, ServiceDto, SnapshotDiffDto, SnapshotSummaryDto, TargetDto,
 };
 use crate::tls::ReloadableTls;
 
@@ -52,6 +53,8 @@ pub fn router(state: AppState) -> Router {
         .route("/readyz", get(readyz))
         .route("/metrics", get(get_metrics))
         .route("/api/v1/openapi.json", get(get_openapi_json))
+        .route("/api/v1/snapshots", get(list_snapshots))
+        .route("/api/v1/snapshots/diff", get(diff_snapshots))
         .route("/api/v1/snapshots/active", get(get_active_snapshot))
         .route("/api/v1/snapshots/active/hosts", get(export_hosts))
         .route("/api/v1/snapshots/active/excubio", get(export_excubio_snapshot))
@@ -168,12 +171,110 @@ pub async fn get_active_snapshot(State(state): State<AppState>, headers: HeaderM
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/snapshots",
+    params(("limit" = Option<i64>, Query, description = "Max snapshots to return")),
+    responses((status = 200, body = Vec<SnapshotSummaryDto>), (status = 500, body = ProblemDetails))
+)]
+pub async fn list_snapshots(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    match state.store.list_snapshots(q.limit.unwrap_or(50)).await {
+        Ok(rows) => Json(
+            rows.into_iter()
+                .map(|s| SnapshotSummaryDto {
+                    id: s.id.to_string(),
+                    number: s.number,
+                    state: s.state,
+                    activated_at: s.activated_at,
+                    counts: s.counts,
+                    changes: s.changes,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SnapshotDiffQuery {
+    pub from: i64,
+    pub to: i64,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/snapshots/diff",
+    params(
+        ("from" = i64, Query, description = "Base snapshot sequence number"),
+        ("to" = i64, Query, description = "Target snapshot sequence number"),
+    ),
+    responses((status = 200, body = SnapshotDiffDto), (status = 404, body = ProblemDetails), (status = 500, body = ProblemDetails))
+)]
+pub async fn diff_snapshots(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<SnapshotDiffQuery>) -> Response {
+    if let Err(r) = require_scope(&state, &headers, Scope::Read) {
+        return r;
+    }
+    match state.store.diff_snapshots(q.from, q.to).await {
+        Ok(Some(d)) => Json(SnapshotDiffDto {
+            from_number: d.from_number,
+            to_number: d.to_number,
+            added: d
+                .added
+                .into_iter()
+                .map(|e| EntityDiffEntryDto { entity_id: e.entity_id, name: e.name, class: e.class, changed_fields: e.changed_fields })
+                .collect(),
+            removed: d
+                .removed
+                .into_iter()
+                .map(|e| EntityDiffEntryDto { entity_id: e.entity_id, name: e.name, class: e.class, changed_fields: e.changed_fields })
+                .collect(),
+            updated: d
+                .updated
+                .into_iter()
+                .map(|e| EntityDiffEntryDto { entity_id: e.entity_id, name: e.name, class: e.class, changed_fields: e.changed_fields })
+                .collect(),
+            drift_delta: d.drift_delta,
+            quality_delta: d.quality_delta,
+        })
+        .into_response(),
+        Ok(None) => problem(StatusCode::NOT_FOUND, "Snapshot Not Found", format!("snapshot {} or {} not found or expired", q.from, q.to)),
+        Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct HostsQuery {
     pub class: Option<String>,
 }
 
-#[utoipa::path(get, path = "/api/v1/snapshots/active/hosts", responses((status = 200, body = Vec<HostExportDto>)))]
+fn json_etag_response(headers: &HeaderMap, payload: &impl serde::Serialize) -> Response {
+    let bytes = match serde_json::to_vec(payload) {
+        Ok(b) => b,
+        Err(e) => return problem(StatusCode::INTERNAL_SERVER_ERROR, "Serialization Error", e.to_string()),
+    };
+    let digest = hex::encode(sha2::Sha256::digest(&bytes));
+    let etag = format!("\"{digest}\"");
+    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
+        return StatusCode::NOT_MODIFIED.into_response();
+    }
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+    if let Ok(et) = HeaderValue::from_str(&etag) {
+        resp.headers_mut().insert(header::ETAG, et);
+    }
+    resp
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/snapshots/active/hosts",
+    params(("class" = Option<String>, Query, description = "Comma-separated entity classes")),
+    responses((status = 200, body = Vec<HostExportDto>), (status = 304, description = "Not Modified"))
+)]
 pub async fn export_hosts(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<HostsQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
         return r;
@@ -195,25 +296,81 @@ pub async fn export_hosts(State(state): State<AppState>, headers: HeaderMap, Que
                     labels: r.labels,
                 })
                 .collect();
-            Json(out).into_response()
+            json_etag_response(&headers, &out)
         }
         Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
     }
 }
 
-#[utoipa::path(get, path = "/api/v1/snapshots/active/excubio", responses((status = 200, body = serde_json::Value), (status = 404, body = ProblemDetails)))]
-pub async fn export_excubio_snapshot(State(state): State<AppState>, headers: HeaderMap) -> Response {
+#[derive(Debug, Deserialize)]
+pub struct ExcubioExportQuery {
+    pub format: Option<String>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/snapshots/active/excubio",
+    params(("format" = Option<String>, Query, description = "Optional format: json (default) or ndjson.zst")),
+    responses((status = 200, body = serde_json::Value), (status = 304, description = "Not Modified"), (status = 404, body = ProblemDetails))
+)]
+pub async fn export_excubio_snapshot(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<ExcubioExportQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
         return r;
     }
+    let want_zstd = q.format.as_deref() == Some("ndjson.zst")
+        || headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("application/x-ndjson+zstd"));
     match state.store.load_active_snapshot().await {
-        Ok(Some((meta, snap))) => Json(serde_json::json!({
-            "snapshot": meta,
-            "rows": snap.rows,
-            "records": snap.records,
-            "report": snap.report,
-        }))
-        .into_response(),
+        Ok(Some((meta, snap))) => {
+            let etag = format!("\"snap-{}-{}\"", meta.number, if want_zstd { "zst" } else { "json" });
+            if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
+                return StatusCode::NOT_MODIFIED.into_response();
+            }
+            if want_zstd {
+                let mut lines = Vec::new();
+                for (id, e) in &snap.rows.entities {
+                    if let Ok(line) = serde_json::to_string(&serde_json::json!({ "k": "entity", "id": id, "v": e })) {
+                        lines.push(line);
+                    }
+                }
+                for ((alias, eid), kind) in &snap.rows.aliases {
+                    if let Ok(line) = serde_json::to_string(&serde_json::json!({ "k": "alias", "entity_id": eid, "alias": alias, "kind": kind })) {
+                        lines.push(line);
+                    }
+                }
+                for edge in &snap.rows.edges {
+                    if let Ok(line) = serde_json::to_string(&serde_json::json!({ "k": "edge", "v": edge })) {
+                        lines.push(line);
+                    }
+                }
+                for (id, svc) in &snap.rows.services {
+                    if let Ok(line) = serde_json::to_string(&serde_json::json!({ "k": "service", "id": id, "v": svc })) {
+                        lines.push(line);
+                    }
+                }
+                let ndjson = lines.join("\n");
+                let compressed = match zstd::bulk::compress(ndjson.as_bytes(), 3) {
+                    Ok(c) => c,
+                    Err(e) => return problem(StatusCode::INTERNAL_SERVER_ERROR, "Compression Error", e.to_string()),
+                };
+                let mut resp = (StatusCode::OK, compressed).into_response();
+                resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-ndjson+zstd"));
+                if let Ok(et) = HeaderValue::from_str(&etag) {
+                    resp.headers_mut().insert(header::ETAG, et);
+                }
+                return resp;
+            }
+            let payload = serde_json::json!({
+                "snapshot": meta,
+                "rows": snap.rows,
+                "records": snap.records,
+                "report": snap.report,
+            });
+            let mut resp = Json(payload).into_response();
+            if let Ok(et) = HeaderValue::from_str(&etag) {
+                resp.headers_mut().insert(header::ETAG, et);
+            }
+            resp
+        }
         Ok(None) => problem(StatusCode::NOT_FOUND, "No Active Snapshot", "no catalog snapshot has been activated yet"),
         Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
     }
@@ -460,10 +617,11 @@ pub async fn get_targets(State(state): State<AppState>, headers: HeaderMap, Axum
         return problem(StatusCode::NOT_FOUND, "Target View Not Found", format!("unknown target view '{name}'"));
     };
     match state.store.query_targets(view).await {
-        Ok(rows) => Json(
-            rows.into_iter().map(|t| TargetDto { key: t.key, address: t.address, name: t.name, entity_id: t.entity_id, attrs: t.attrs }).collect::<Vec<_>>(),
-        )
-        .into_response(),
+        Ok(rows) => {
+            let out: Vec<TargetDto> =
+                rows.into_iter().map(|t| TargetDto { key: t.key, address: t.address, name: t.name, entity_id: t.entity_id, attrs: t.attrs }).collect();
+            json_etag_response(&headers, &out)
+        }
         Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
     }
 }
@@ -479,9 +637,9 @@ pub async fn get_enrichment_bundle(State(state): State<AppState>, headers: Heade
     let Ok(Some((meta, snap))) = state.store.load_active_snapshot().await else {
         return problem(StatusCode::NOT_FOUND, "No Active Snapshot", "no catalog snapshot has been activated yet");
     };
-    let now = Timestamp::now();
-    let expires = now + jiff::SignedDuration::from_secs(cfg.ttl_seconds as i64);
-    let bundle = match compile_bundle(cfg, meta.number, &snap, &now.to_string(), &expires.to_string()) {
+    let generated_at = meta.activated_at.parse::<Timestamp>().unwrap_or_else(|_| Timestamp::now());
+    let expires = generated_at + jiff::SignedDuration::from_secs(cfg.ttl_seconds as i64);
+    let bundle = match compile_bundle(cfg, meta.number, &snap, &generated_at.to_string(), &expires.to_string()) {
         Ok(b) => b,
         Err(e) => return problem(StatusCode::PRECONDITION_FAILED, "Enrichment Gate Failed", e.to_string()),
     };
@@ -495,6 +653,9 @@ pub async fn get_enrichment_bundle(State(state): State<AppState>, headers: Heade
     }
     if let Ok(et) = HeaderValue::from_str(&etag) {
         resp.headers_mut().insert(header::ETAG, et);
+    }
+    if let Ok(sha) = HeaderValue::from_str(&bundle.sha256) {
+        resp.headers_mut().insert(header::HeaderName::from_static("x-cadastrum-sha256"), sha);
     }
     resp
 }
@@ -701,17 +862,25 @@ pub async fn reconcile_and_publish(state: &AppState) -> Result<MergeOutcome, Str
             state.metrics.snapshots_activated_total.inc();
             state.metrics.active_snapshot_number.set(*number);
             state.metrics.active_entities.set(*entity_count as i64);
-            if let Ok(Some((_, snap))) = state.store.load_active_snapshot().await {
+            if let Ok(Some((meta, snap))) = state.store.load_active_snapshot().await {
                 state.metrics.active_drifts.set(snap.rows.drifts.len() as i64);
                 state.metrics.active_quality_issues.set(snap.rows.quality_issues.len() as i64);
-                let now = Timestamp::now();
+                let generated_at = meta.activated_at.parse::<Timestamp>().unwrap_or_else(|_| Timestamp::now());
                 for bundle_cfg in &state.config.enrichment {
-                    if let Some(path) = &bundle_cfg.output_path {
-                        let exp = now + jiff::SignedDuration::from_secs(bundle_cfg.ttl_seconds as i64);
-                        match compile_bundle(bundle_cfg, *number, &snap, &now.to_string(), &exp.to_string()) {
+                    if bundle_cfg.output_path.is_some() || bundle_cfg.oci_target.is_some() {
+                        let exp = generated_at + jiff::SignedDuration::from_secs(bundle_cfg.ttl_seconds as i64);
+                        match compile_bundle(bundle_cfg, *number, &snap, &generated_at.to_string(), &exp.to_string()) {
                             Ok(compiled) => {
-                                if let Err(err) = write_atomic(&compiled, Path::new(path)) {
+                                if let Some(path) = &bundle_cfg.output_path
+                                    && let Err(err) = write_atomic(&compiled, Path::new(path))
+                                {
                                     tracing::warn!(bundle = %bundle_cfg.name, error = %err, "failed to write local enrichment bundle");
+                                }
+                                if let Some(oci_target) = &bundle_cfg.oci_target {
+                                    let tok = std::env::var("CADASTRUM_OCI_TOKEN").ok();
+                                    if let Err(err) = push_oci_bundle(oci_target, &compiled, tok.as_deref()).await {
+                                        tracing::warn!(bundle = %bundle_cfg.name, target = %oci_target, error = %err, "failed to push OCI enrichment bundle");
+                                    }
                                 }
                             }
                             Err(err) => {
@@ -798,7 +967,7 @@ mod tests {
         let r = app.clone().oneshot(req).await.unwrap();
         assert_eq!(r.status(), StatusCode::OK);
 
-        // Query enrichment bundle + verify ETag 304.
+        // Query enrichment bundle + verify X-Cadastrum-Sha256 and ETag 304.
         let r = app
             .clone()
             .oneshot(Request::get("/api/v1/enrichment/hosts").header("authorization", "Bearer read-key").body(Body::empty()).unwrap())
@@ -806,6 +975,8 @@ mod tests {
             .unwrap();
         assert_eq!(r.status(), StatusCode::OK);
         let etag = r.headers().get(header::ETAG).unwrap().to_str().unwrap().to_owned();
+        let sha_hdr = r.headers().get("x-cadastrum-sha256").unwrap().to_str().unwrap().to_owned();
+        assert_eq!(etag, format!("\"{sha_hdr}\""));
         let r304 = app
             .clone()
             .oneshot(
@@ -819,22 +990,76 @@ mod tests {
             .unwrap();
         assert_eq!(r304.status(), StatusCode::NOT_MODIFIED);
 
-        // Verify read-only MCP tool call.
-        let mcp_req = Request::post("/mcp")
-            .header("authorization", "Bearer read-key")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                serde_json::to_vec(&serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "tools/call",
-                    "params": { "name": "lookup_entity", "arguments": { "query": "db01" } }
-                }))
-                .unwrap(),
-            ))
+        // Verify ETag 304 on /hosts, /targets, and /excubio (including zstd NDJSON).
+        for path in ["/api/v1/snapshots/active/hosts", "/api/v1/targets/all-hosts", "/api/v1/snapshots/active/excubio"] {
+            let r1 = app.clone().oneshot(Request::get(path).header("authorization", "Bearer read-key").body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(r1.status(), StatusCode::OK, "{path}");
+            let et = r1.headers().get(header::ETAG).unwrap().to_str().unwrap().to_owned();
+            let r2 = app
+                .clone()
+                .oneshot(Request::get(path).header("authorization", "Bearer read-key").header(header::IF_NONE_MATCH, et).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(r2.status(), StatusCode::NOT_MODIFIED, "{path}");
+        }
+        let rz = app
+            .clone()
+            .oneshot(Request::get("/api/v1/snapshots/active/excubio?format=ndjson.zst").header("authorization", "Bearer read-key").body(Body::empty()).unwrap())
+            .await
             .unwrap();
-        let r = app.clone().oneshot(mcp_req).await.unwrap();
-        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(rz.status(), StatusCode::OK);
+        assert_eq!(rz.headers().get(header::CONTENT_TYPE).unwrap(), "application/x-ndjson+zstd");
+
+        // Push a second snapshot and verify /api/v1/snapshots & /api/v1/snapshots/diff.
+        let mut imp2 = imp.clone();
+        let mut e2 = EntityRecord::new("h2", "app02.example.internal");
+        e2.class = Some("host".into());
+        imp2.entities.push(e2);
+        let r_push2 = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/ingest/cmdb")
+                    .header("authorization", "Bearer push-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&imp2).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_push2.status(), StatusCode::OK);
+        let r_diff = app
+            .clone()
+            .oneshot(Request::get("/api/v1/snapshots/diff?from=1&to=2").header("authorization", "Bearer read-key").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r_diff.status(), StatusCode::OK);
+        let diff_bytes = axum::body::to_bytes(r_diff.into_body(), 1 << 20).await.unwrap();
+        let diff_json: serde_json::Value = serde_json::from_slice(&diff_bytes).unwrap();
+        assert_eq!(diff_json["added"].as_array().unwrap().len(), 1);
+
+        // Verify read-only MCP tool calls (lookup_entity + resolve_ip).
+        for (tool, args) in [
+            ("lookup_entity", serde_json::json!({ "query": "db01" })),
+            ("resolve_ip", serde_json::json!({ "ip": "10.0.1.5" })),
+            ("find_owner", serde_json::json!({ "query": "db01" })),
+            ("inspect_drift", serde_json::json!({})),
+        ] {
+            let mcp_req = Request::post("/mcp")
+                .header("authorization", "Bearer read-key")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": { "name": tool, "arguments": args }
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap();
+            let r = app.clone().oneshot(mcp_req).await.unwrap();
+            assert_eq!(r.status(), StatusCode::OK, "mcp tool {tool}");
+        }
     }
 
     #[test]

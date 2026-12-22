@@ -328,6 +328,32 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+  /api/v1/snapshots:
+    get:
+      tags:
+      - crate
+      operationId: list_snapshots
+      parameters:
+      - name: limit
+        in: query
+        description: Max snapshots to return
+        required: false
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SnapshotSummaryDto'
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/snapshots/active:
     get:
       tags:
@@ -349,11 +375,20 @@ paths:
       tags:
       - crate
       operationId: export_excubio_snapshot
+      parameters:
+      - name: format
+        in: query
+        description: 'Optional format: json (default) or ndjson.zst'
+        required: false
+        schema:
+          type: string
       responses:
         '200':
           content:
             application/json:
               schema: {}
+        '304':
+          description: Not Modified
         '404':
           content:
             application/json:
@@ -364,6 +399,13 @@ paths:
       tags:
       - crate
       operationId: export_hosts
+      parameters:
+      - name: class
+        in: query
+        description: Comma-separated entity classes
+        required: false
+        schema:
+          type: string
       responses:
         '200':
           content:
@@ -372,6 +414,44 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/HostExportDto'
+        '304':
+          description: Not Modified
+  /api/v1/snapshots/diff:
+    get:
+      tags:
+      - crate
+      operationId: diff_snapshots
+      parameters:
+      - name: from
+        in: query
+        description: Base snapshot sequence number
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - name: to
+        in: query
+        description: Target snapshot sequence number
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapshotDiffDto'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/targets/{name}:
     get:
       tags:
@@ -609,6 +689,24 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/DriftDto'
+    EntityDiffEntryDto:
+      type: object
+      required:
+      - entity_id
+      - name
+      - class
+      - changed_fields
+      properties:
+        entity_id:
+          type: string
+        name:
+          type: string
+        class:
+          type: string
+        changed_fields:
+          type: array
+          items:
+            type: string
     EntityDto:
       type: object
       required:
@@ -883,6 +981,63 @@ components:
             type: string
           propertyNames:
             type: string
+    SnapshotDiffDto:
+      type: object
+      required:
+      - from_number
+      - to_number
+      - added
+      - removed
+      - updated
+      - drift_delta
+      - quality_delta
+      properties:
+        from_number:
+          type: integer
+          format: int64
+        to_number:
+          type: integer
+          format: int64
+        added:
+          type: array
+          items:
+            $ref: '#/components/schemas/EntityDiffEntryDto'
+        removed:
+          type: array
+          items:
+            $ref: '#/components/schemas/EntityDiffEntryDto'
+        updated:
+          type: array
+          items:
+            $ref: '#/components/schemas/EntityDiffEntryDto'
+        drift_delta:
+          type: integer
+          format: int64
+        quality_delta:
+          type: integer
+          format: int64
+    SnapshotSummaryDto:
+      type: object
+      required:
+      - id
+      - number
+      - state
+      - counts
+      - changes
+      properties:
+        id:
+          type: string
+        number:
+          type: integer
+          format: int64
+        state:
+          type: string
+        activated_at:
+          type:
+          - string
+          - 'null'
+        counts: {}
+        changes: {}
     SourceSyncResult:
       type: object
       required:

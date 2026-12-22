@@ -28,6 +28,18 @@ pub fn escape_ldap_filter(input: &str) -> String {
     out
 }
 
+/// Builds an Active Directory transitive nested-group filter using `LDAP_MATCHING_RULE_IN_CHAIN`
+/// (`1.2.840.113556.1.4.1941`) with RFC 4515 escaping on `member_dn`.
+pub fn ad_nested_groups_filter(member_dn: &str) -> String {
+    format!("(&(objectClass=group)(member:1.2.840.113556.1.4.1941:={}))", escape_ldap_filter(member_dn))
+}
+
+/// Builds a standard OpenLDAP/eDirectory `groupOfNames` / `groupOfUniqueNames` reverse-membership filter.
+pub fn group_of_names_filter(member_dn: &str) -> String {
+    let escaped = escape_ldap_filter(member_dn);
+    format!("(&(|(objectClass=groupOfNames)(objectClass=groupOfUniqueNames))(|(member={escaped})(uniqueMember={escaped})))")
+}
+
 /// Extracts OU components from an LDAP Distinguished Name (`CN=web01,OU=Payments,OU=Prod,DC=example,DC=internal`)
 /// ordered from outermost to innermost (`["Prod", "Payments"]`).
 pub fn extract_ou_path(dn: &str) -> Vec<String> {
@@ -201,6 +213,40 @@ impl SourceConnector for LdapConnector {
             }
         }
         let _ = search.finish().await;
+
+        // Optional nested group resolution (AD LDAP_MATCHING_RULE_IN_CHAIN or OpenLDAP groupOfNames).
+        let resolve_nested = cfg.options.get("resolve_nested_groups").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let group_base_dn = opt_str(cfg, "group_base_dn");
+        if resolve_nested || group_base_dn.is_some() {
+            let g_base = group_base_dn.unwrap_or(base_dn);
+            for ent in &mut import.entities {
+                let Some(dn) = ent.attrs.get("ldap_dn").cloned() else { continue };
+                let g_filter = if resolve_nested { ad_nested_groups_filter(&dn) } else { group_of_names_filter(&dn) };
+                if let Ok(sr) = ldap.search(g_base, Scope::Subtree, &g_filter, vec!["cn"]).await
+                    && let Ok((entries, _)) = sr.success()
+                {
+                    let mut extra_groups: Vec<String> = ent.attrs.get("ldap_groups").map(|s| s.split(',').map(str::to_owned).collect()).unwrap_or_default();
+                    for raw in entries {
+                        let se = SearchEntry::construct(raw);
+                        if let Some(gcn) = se.attrs.get("cn").and_then(|v| v.first())
+                            && !extra_groups.contains(gcn)
+                        {
+                            extra_groups.push(gcn.clone());
+                        }
+                    }
+                    if !extra_groups.is_empty() {
+                        extra_groups.sort();
+                        if ent.grp.is_none()
+                            && let Some(pfx) = owner_group_prefix
+                        {
+                            ent.grp = extra_groups.iter().find(|g| g.to_lowercase().starts_with(&pfx.to_lowercase())).cloned();
+                        }
+                        ent.attrs.insert("ldap_groups".into(), extra_groups.join(","));
+                    }
+                }
+            }
+        }
+
         let _ = ldap.unbind().await;
         import.normalize();
         Ok(FetchOutput { import, next_cursor: None })

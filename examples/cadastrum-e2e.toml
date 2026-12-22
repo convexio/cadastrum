@@ -1,4 +1,4 @@
-# Minimal self-contained configuration for docker-compose.e2e.yaml.
+# Self-contained configuration for docker-compose.e2e.yaml (Postgres 18 + OpenLDAP + Vector + Grafana).
 
 [server]
 listen = "0.0.0.0:8080"
@@ -16,29 +16,36 @@ ingester_tokens = ["${CADASTRUM_INGESTER_TOKEN}"]
 admin_tokens = ["${CADASTRUM_ADMIN_TOKEN}"]
 
 [model]
-precedence = ["cmdb", "infoblox", "aap"]
+precedence = ["cmdb", "openldap", "aap"]
+
+[[sources]]
+name = "openldap"
+kind = "ldap"
+schedule_seconds = 300
+allowed_hosts = ["openldap"]
+url = "ldap://openldap:389"
+username = "cn=admin,dc=example,dc=internal"
+credential = "${OPENLDAP_ADMIN_PASSWORD}"
+[sources.options]
+base_dn = "dc=example,dc=internal"
+filter = "(objectClass=device)"
+class = "host"
 
 [[enrichment]]
 name = "network-assets"
 format = "json_v1"
-key_kinds = ["ip", "fqdn", "host"]
 ttl_seconds = 3600
 output_path = "/var/lib/cadastrum/enrichment/network-assets.json"
-fields = ["name", "class", "owner_group", "org_path", "attr.environment"]
 
 [[enrichment]]
 name = "vector-hosts"
 format = "csv"
-key_kinds = ["ip", "fqdn"]
 ttl_seconds = 3600
 output_path = "/var/lib/cadastrum/enrichment/vector-hosts.csv"
-fields = ["name", "class", "owner_group", "attr.environment"]
 
 [[target_views]]
 name = "prod-hosts"
 classes = ["host"]
 address_kind = "fqdn"
-port = 9100
-include_attrs = ["environment"]
 [target_views.where_attrs]
 environment = "prod"

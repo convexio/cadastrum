@@ -1,0 +1,49 @@
+# Vector E2E pipeline verifying live CSV enrichment from Cadastrum.
+data_dir: /tmp/vector-data
+
+enrichment_tables:
+  cadastrum_hosts:
+    type: file
+    file:
+      path: /var/lib/cadastrum/enrichment/vector-hosts.csv
+      encoding:
+        type: csv
+    schema:
+      entity_id: string
+      name: string
+      fqdn: string
+      ip: string
+      class: string
+      owner_group: string
+      org_path: string
+      services: string
+
+sources:
+  http_in:
+    type: http_server
+    address: 0.0.0.0:8686
+    encoding: json
+
+transforms:
+  enrich_host:
+    type: remap
+    inputs:
+      - http_in
+    source: |
+      rec, err = get_enrichment_table_record("cadastrum_hosts", { "ip": string!(.ip) })
+      if err == null {
+        .cadastrum_name = rec.name
+        .cadastrum_owner = rec.owner_group
+        .cadastrum_class = rec.class
+      } else {
+        .cadastrum_miss = true
+      }
+
+sinks:
+  file_out:
+    type: file
+    inputs:
+      - enrich_host
+    path: /tmp/vector-out/enriched.ndjson
+    encoding:
+      codec: json
