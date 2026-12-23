@@ -31,12 +31,12 @@ use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
 
 use crate::auth::{AuthState, Scope};
-use crate::mcp::{JsonRpcRequest, handle_mcp};
+use crate::mcp::{JsonRpcRequest, JsonRpcResponse, handle_mcp};
 use crate::metrics::{Metrics, SourceOutcomeLabels};
 use crate::openapi::{
-    ActiveSnapshotDto, AliasDto, ApiDoc, BlastRadiusDto, ChangeDto, DriftDto, EdgeDto, EntityDetailResponse, EntityDiffEntryDto, EntityDto, EntityListResponse,
-    HealthResponse, HostExportDto, ImportSummaryDto, IngestResponse, ProbableCauseDto, ProbableCausesRequest, ProblemDetails, ProvenanceRecordDto,
-    QualityIssueDto, ServiceDto, SnapshotDiffDto, SnapshotSummaryDto, SubgraphDto, SubgraphNodeDto, TargetDto,
+    ActiveSnapshotDto, AliasDto, ApiDoc, BlastRadiusDto, ChangeDto, DriftDto, EdgeDto, EnrichmentBundleDto, EntityDetailResponse, EntityDiffEntryDto,
+    EntityDto, EntityListResponse, HealthResponse, HostExportDto, ImportDto, ImportSummaryDto, IngestResponse, ProbableCauseDto, ProbableCausesRequest,
+    ProblemDetails, ProvenanceRecordDto, QualityIssueDto, ServiceDto, SnapshotDiffDto, SnapshotSummaryDto, SubgraphDto, SubgraphNodeDto, TargetDto,
 };
 use crate::tls::ReloadableTls;
 
@@ -146,10 +146,36 @@ pub async fn readyz(State(state): State<AppState>) -> Response {
     }
 }
 
+/// Expose ingestion, snapshot, and catalog metrics in OpenMetrics text format.
+///
+/// Served without authentication at the HTTP layer; restrict access at the network layer.
+#[utoipa::path(
+    get,
+    path = "/metrics",
+    tag = "Observability",
+    security(),
+    responses(
+        (status = 200, description = "OpenMetrics text exposition", body = String, content_type = "application/openmetrics-text; version=1.0.0; charset=utf-8"),
+        (status = 400, description = "Malformed request", body = ProblemDetails)
+    )
+)]
 async fn get_metrics(State(state): State<AppState>) -> impl IntoResponse {
     (StatusCode::OK, [(header::CONTENT_TYPE, "application/openmetrics-text; version=1.0.0; charset=utf-8")], state.metrics.render())
 }
 
+/// Return this OpenAPI document as JSON.
+///
+/// Served without authentication at the HTTP layer.
+#[utoipa::path(
+    get,
+    path = "/api/v1/openapi.json",
+    tag = "Meta",
+    security(),
+    responses(
+        (status = 200, description = "OpenAPI 3.1 document describing this API", body = serde_json::Value),
+        (status = 400, description = "Malformed request", body = ProblemDetails)
+    )
+)]
 async fn get_openapi_json() -> impl IntoResponse {
     Json(ApiDoc::openapi())
 }
@@ -606,7 +632,7 @@ pub async fn get_entity(State(state): State<AppState>, headers: HeaderMap, AxumP
 }
 
 /// Compute downstream blast radius for an entity.
-#[utoipa::path(get, path = "/api/v1/entities/{id}/blast-radius", tag = "Topology", params(("id" = String, Path, description = "Canonical entity ID")), responses((status = 200, description = "Computed downstream blast radius", body = BlastRadiusDto), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 404, description = "No active snapshot", body = ProblemDetails)))]
+#[utoipa::path(get, path = "/api/v1/entities/{id}/blast-radius", tag = "Topology", params(("id" = String, Path, description = "Canonical entity ID"), ("max_depth" = Option<usize>, Query, description = "Traversal depth (1..=10, default 4)")), responses((status = 200, description = "Computed downstream blast radius", body = BlastRadiusDto), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 404, description = "No active snapshot", body = ProblemDetails)))]
 pub async fn get_entity_blast_radius(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -641,6 +667,7 @@ pub async fn get_entity_blast_radius(
     params(
         ("id" = String, Path, description = "Canonical entity ID"),
         ("depth" = Option<usize>, Query, description = "Hop depth (1..=4, default 2)"),
+        ("max_depth" = Option<usize>, Query, description = "Alias for `depth`; ignored when `depth` is set"),
     ),
     responses(
         (status = 200, description = "Multi-hop neighborhood subgraph", body = SubgraphDto),
@@ -806,7 +833,22 @@ pub async fn get_targets(State(state): State<AppState>, headers: HeaderMap, Axum
 }
 
 /// Download a compiled Vector enrichment bundle.
-#[utoipa::path(get, path = "/api/v1/enrichment/{name}", tag = "Enrichment", params(("name" = String, Path, description = "Enrichment bundle name")), responses((status = 200, description = "Compiled enrichment bundle"), (status = 304, description = "Not Modified"), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 404, description = "Unknown enrichment bundle or no active snapshot", body = ProblemDetails)))]
+#[utoipa::path(
+    get,
+    path = "/api/v1/enrichment/{name}",
+    tag = "Enrichment",
+    params(("name" = String, Path, description = "Enrichment bundle name")),
+    responses(
+        (status = 200, description = "Compiled enrichment bundle in the format configured for the bundle", content(
+            (String = "text/csv; charset=utf-8"),
+            (EnrichmentBundleDto = "application/json; charset=utf-8")
+        )),
+        (status = 304, description = "Not Modified"),
+        (status = 401, description = "Unauthorized", body = ProblemDetails),
+        (status = 404, description = "Unknown enrichment bundle or no active snapshot", body = ProblemDetails),
+        (status = 412, description = "Bundle could not be compiled from the active snapshot, for example because a required source is missing", body = ProblemDetails)
+    )
+)]
 pub async fn get_enrichment_bundle(State(state): State<AppState>, headers: HeaderMap, AxumPath(name): AxumPath<String>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
         return r;
@@ -952,7 +994,7 @@ pub async fn list_imports(State(state): State<AppState>, headers: HeaderMap, Que
 }
 
 /// Push a source import payload and trigger reconciliation.
-#[utoipa::path(post, path = "/api/v1/ingest/{source}", tag = "Ingest", params(("source" = String, Path, description = "Configured push source name")), responses((status = 200, description = "Import accepted and reconciled", body = IngestResponse), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 422, description = "Import rejected by blast-radius guard", body = ProblemDetails)))]
+#[utoipa::path(post, path = "/api/v1/ingest/{source}", tag = "Ingest", params(("source" = String, Path, description = "Configured push source name")), request_body = ImportDto, responses((status = 200, description = "Import accepted and reconciled", body = IngestResponse), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 422, description = "Import rejected by blast-radius guard", body = ProblemDetails)))]
 pub async fn ingest_source(State(state): State<AppState>, headers: HeaderMap, AxumPath(source): AxumPath<String>, Json(import): Json<Import>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Ingest) {
         return r;
@@ -1033,6 +1075,24 @@ pub async fn admin_prune(State(state): State<AppState>, headers: HeaderMap) -> R
     }
 }
 
+/// Call the read-only Model Context Protocol endpoint.
+///
+/// Accepts one JSON-RPC 2.0 request per call (`initialize`, `tools/list`, or `tools/call`).
+/// The endpoint is strictly read-only: every tool reads catalog data, and no method or tool modifies it.
+/// JSON-RPC failures are returned in the `error` member of a `200` response.
+///
+/// The route is registered only when `server.enable_mcp` is enabled.
+/// Requires a `reader` or `admin` bearer token unless `auth.allow_anonymous_read` is enabled.
+#[utoipa::path(
+    post,
+    path = "/mcp",
+    tag = "MCP",
+    request_body = JsonRpcRequest,
+    responses(
+        (status = 200, description = "JSON-RPC 2.0 response carrying either `result` or `error`", body = JsonRpcResponse),
+        (status = 401, description = "Unauthorized", body = ProblemDetails)
+    )
+)]
 async fn post_mcp(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<JsonRpcRequest>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
         return r;

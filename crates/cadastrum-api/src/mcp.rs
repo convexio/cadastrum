@@ -8,23 +8,34 @@ use std::collections::BTreeSet;
 use cadastrum_store::{EntityFilter, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use utoipa::ToSchema;
 
-#[derive(Debug, Deserialize)]
+/// JSON-RPC 2.0 request envelope.
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct JsonRpcRequest {
+    /// Protocol version marker (`2.0`).
     #[allow(dead_code)]
     pub jsonrpc: Option<String>,
+    /// Request identifier echoed in the response; `null` when omitted.
     pub id: Option<Value>,
+    /// One of `initialize`, `tools/list`, or `tools/call`.
     pub method: String,
+    /// Method parameters; `tools/call` expects `name` and `arguments`.
     #[serde(default)]
     pub params: Value,
 }
 
-#[derive(Debug, Serialize)]
+/// JSON-RPC 2.0 response envelope carrying either `result` or `error`.
+#[derive(Debug, Serialize, ToSchema)]
 pub struct JsonRpcResponse {
+    /// Always `2.0`.
     pub jsonrpc: &'static str,
+    /// Identifier of the request this response answers.
     pub id: Value,
+    /// Method result; present on success.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
+    /// Error object with `code` and `message`; present on failure.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<Value>,
 }

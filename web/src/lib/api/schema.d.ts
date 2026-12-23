@@ -208,6 +208,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/openapi.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Return this OpenAPI document as JSON.
+         * @description Served without authentication at the HTTP layer.
+         */
+        get: operations["get_openapi_json"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/quality": {
         parameters: {
             query?: never;
@@ -378,6 +398,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/mcp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Call the read-only Model Context Protocol endpoint.
+         * @description Accepts one JSON-RPC 2.0 request per call (`initialize`, `tools/list`, or `tools/call`).
+         *     The endpoint is strictly read-only: every tool reads catalog data, and no method or tool modifies it.
+         *     JSON-RPC failures are returned in the `error` member of a `200` response.
+         *
+         *     The route is registered only when `server.enable_mcp` is enabled.
+         *     Requires a `reader` or `admin` bearer token unless `auth.allow_anonymous_read` is enabled.
+         */
+        post: operations["post_mcp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Expose ingestion, snapshot, and catalog metrics in OpenMetrics text format.
+         * @description Served without authentication at the HTTP layer; restrict access at the network layer.
+         */
+        get: operations["get_metrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/readyz": {
         parameters: {
             query?: never;
@@ -447,6 +512,43 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** @description JSON enrichment bundle. */
+        EnrichmentBundleDto: {
+            __cadastrum_metadata__: components["schemas"]["EnrichmentBundleMetadataDto"];
+            /** @description Lookup entries keyed by `<ip>`, `<cluster>|<ip>`, `host|<fqdn>`, or `destination|<proto>|<ip>|<port>`. */
+            entries: {
+                [key: string]: components["schemas"]["EnrichmentEntryDto"];
+            };
+        };
+        /** @description Metadata header of a JSON enrichment bundle. */
+        EnrichmentBundleMetadataDto: {
+            bundle: string;
+            entry_count: number;
+            expires_at: string;
+            generated_at: string;
+            /**
+             * Format: int64
+             * @description Number of the snapshot the bundle was compiled from.
+             */
+            generation: number;
+            schema: string;
+            /** @description Sources present in the snapshot the bundle was compiled from. */
+            sources: string[];
+            /** @description Addresses omitted because more than one entity claims them. */
+            suppressed_ambiguous_ips: number;
+        };
+        /** @description Entity attributes returned for a matching lookup key. */
+        EnrichmentEntryDto: {
+            attrs: {
+                [key: string]: string;
+            };
+            class: string;
+            entity_id: string;
+            name: string;
+            org_path: string[];
+            owner_group?: string | null;
+            services: string[];
+        };
         EntityDetailResponse: {
             entity: components["schemas"]["EntityDto"];
             aliases: components["schemas"]["AliasDto"][];
@@ -501,6 +603,104 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** @description Alias attached to an imported entity. */
+        ImportAliasDto: {
+            entity_id: string;
+            alias: string;
+            kind: string;
+        };
+        /** @description Complete normalized import for one push source. Omitted collections default to empty. */
+        ImportDto: {
+            entities?: components["schemas"]["ImportEntityDto"][];
+            aliases?: components["schemas"]["ImportAliasDto"][];
+            edges?: components["schemas"]["ImportEdgeDto"][];
+            services?: components["schemas"]["ImportServiceDto"][];
+            service_aliases?: components["schemas"]["ImportServiceAliasDto"][];
+            entity_services?: components["schemas"]["ImportEntityServiceDto"][];
+            maintenance?: components["schemas"]["ImportMaintenanceDto"][];
+        };
+        /** @description Directed relationship between two source-local entity IDs. */
+        ImportEdgeDto: {
+            from_id: string;
+            to_id: string;
+            kind: string;
+            attrs?: {
+                [key: string]: string;
+            };
+        };
+        /** @description One entity observation from a source. */
+        ImportEntityDto: {
+            /** @description Source-local unique identifier. */
+            id: string;
+            /** @description Display name. */
+            name: string;
+            /** @description Source-specific or canonical class name. */
+            class?: string | null;
+            /** @description Raw source type. */
+            type?: string | null;
+            subtype?: string | null;
+            /** @description Defaults to `present`; use `absent` for deprovisioned resources. */
+            state?: components["schemas"]["ImportEntityStateDto"];
+            /** @description Owning operational or support group in the source system. */
+            grp?: string | null;
+            /** @description Hierarchical organizational coordinates, outermost first. */
+            org_path?: string[];
+            attrs?: {
+                [key: string]: string;
+            };
+            /** @description Desired specification used for drift detection. */
+            desired_spec?: unknown;
+            /** @description Observed state used for drift detection. */
+            actual_result?: unknown;
+            /** @description RFC 3339 observation timestamp from the source. */
+            observed_at?: string | null;
+        };
+        /** @description Association between an imported entity and a service. */
+        ImportEntityServiceDto: {
+            entity_id: string;
+            service_id: string;
+        };
+        /**
+         * @description Lifecycle state reported by a source for an entity.
+         * @enum {string}
+         */
+        ImportEntityStateDto: "present" | "absent";
+        /** @description Maintenance window attached to an entity or service. */
+        ImportMaintenanceDto: {
+            entity_id?: string | null;
+            service_id?: string | null;
+            /**
+             * Format: int64
+             * @description Microseconds since the UNIX epoch (UTC).
+             */
+            starts_at_micros: number;
+            /**
+             * Format: int64
+             * @description Microseconds since the UNIX epoch (UTC).
+             */
+            ends_at_micros: number;
+            reason?: string | null;
+        };
+        /** @description Alternate name for an imported service. */
+        ImportServiceAliasDto: {
+            service_id: string;
+            alias: string;
+        };
+        /** @description Business or IT service reported by a source. */
+        ImportServiceDto: {
+            id: string;
+            name: string;
+            /** Format: int32 */
+            criticality?: number | null;
+            hours?: string | null;
+            grp?: string | null;
+            itsm_ref?: string | null;
+            parent_id?: string | null;
+            org_path?: string[];
+            attrs?: {
+                [key: string]: string;
+            };
+        };
         ImportSummaryDto: {
             id: string;
             source: string;
@@ -514,6 +714,28 @@ export interface components {
         IngestResponse: {
             import: unknown;
             merge: unknown;
+        };
+        /** @description JSON-RPC 2.0 request envelope. */
+        JsonRpcRequest: {
+            /** @description Protocol version marker (`2.0`). */
+            jsonrpc?: string | null;
+            /** @description Request identifier echoed in the response; `null` when omitted. */
+            id?: unknown;
+            /** @description One of `initialize`, `tools/list`, or `tools/call`. */
+            method: string;
+            /** @description Method parameters; `tools/call` expects `name` and `arguments`. */
+            params?: unknown;
+        };
+        /** @description JSON-RPC 2.0 response envelope carrying either `result` or `error`. */
+        JsonRpcResponse: {
+            /** @description Always `2.0`. */
+            jsonrpc: string;
+            /** @description Identifier of the request this response answers. */
+            id: unknown;
+            /** @description Method result; present on success. */
+            result?: unknown;
+            /** @description Error object with `code` and `message`; present on failure. */
+            error?: unknown;
         };
         ProbableCauseDto: {
             entity_id: string;
@@ -813,12 +1035,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Compiled enrichment bundle */
+            /** @description Compiled enrichment bundle in the format configured for the bundle */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "text/csv; charset=utf-8": string;
+                    "application/json; charset=utf-8": components["schemas"]["EnrichmentBundleDto"];
+                };
             };
             /** @description Not Modified */
             304: {
@@ -838,6 +1063,15 @@ export interface operations {
             };
             /** @description Unknown enrichment bundle or no active snapshot */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Bundle could not be compiled from the active snapshot, for example because a required source is missing */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -943,7 +1177,10 @@ export interface operations {
     };
     get_entity_blast_radius: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Traversal depth (1..=10, default 4) */
+                max_depth?: number;
+            };
             header?: never;
             path: {
                 /** @description Canonical entity ID */
@@ -987,6 +1224,8 @@ export interface operations {
             query?: {
                 /** @description Hop depth (1..=4, default 2) */
                 depth?: number;
+                /** @description Alias for `depth`; ignored when `depth` is set */
+                max_depth?: number;
             };
             header?: never;
             path: {
@@ -1077,7 +1316,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportDto"];
+            };
+        };
         responses: {
             /** @description Import accepted and reconciled */
             200: {
@@ -1099,6 +1342,35 @@ export interface operations {
             };
             /** @description Import rejected by blast-radius guard */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    get_openapi_json: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OpenAPI 3.1 document describing this API */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Malformed request */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1516,6 +1788,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+            /** @description Malformed request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    post_mcp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonRpcRequest"];
+            };
+        };
+        responses: {
+            /** @description JSON-RPC 2.0 response carrying either `result` or `error` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonRpcResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    get_metrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OpenMetrics text exposition */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/openmetrics-text; version=1.0.0; charset=utf-8": string;
                 };
             };
             /** @description Malformed request */
