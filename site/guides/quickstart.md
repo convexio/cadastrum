@@ -5,19 +5,19 @@ description: Start Cadastrum locally with Docker Compose or the single binary CL
 
 # Quickstart
 
-Cadastrum ships as a single binary (`cadastrum`) backed by PostgreSQL 18. You
-can evaluate the full stack — PostgreSQL 18, OpenLDAP, Cadastrum, Grafana with
-pre-provisioned `catalog_v1.*` dashboards, and Vector CSV enrichment — with the
-bundled Docker Compose stack, or run the CLI directly against your own
-PostgreSQL 18 instance.
+Start Cadastrum locally and query your first catalog snapshot. Use Docker
+Compose to try the sample stack, or run the CLI with your own PostgreSQL 18
+instance.
 
-## Option 1: Docker Compose stack
+## Run the sample stack with Docker Compose
 
-Clone the repository and launch the local end-to-end stack:
+Clone the repository and launch the sample stack. The reader token set here
+is also used in the API request below.
 
 ```bash
 git clone https://github.com/convexio/cadastrum.git
 cd cadastrum
+export CADASTRUM_READER_TOKEN=local-dev-reader
 docker compose -f docker-compose.e2e.yaml --profile pipeline up -d --build
 ```
 
@@ -38,13 +38,12 @@ curl -fsS -H "Authorization: Bearer ${CADASTRUM_READER_TOKEN}" \
   http://127.0.0.1:18080/api/v1/snapshots/active
 ```
 
-## Option 2: Run the CLI directly
+## Run the CLI with PostgreSQL
 
-### 1. Validate configuration offline
+### Validate the configuration
 
-Cadastrum reads a single declarative TOML configuration file (see
-`examples/cadastrum.toml`). All secrets use fail-closed `file://` or
-`${ENV_VAR}` references.
+Start with `examples/cadastrum.toml`. Use `file://` or `${ENV_VAR}`
+references to keep secret values out of the configuration file.
 
 ```bash
 cadastrum check-config -c examples/cadastrum.toml
@@ -57,7 +56,7 @@ before starting the service, pass `--resolve-secrets`:
 cadastrum check-config -c /etc/cadastrum/cadastrum.toml --resolve-secrets
 ```
 
-### 2. Apply PostgreSQL 18 migrations
+### Apply PostgreSQL migrations
 
 ```bash
 export CADASTRUM_DATABASE_URL="postgres://cadastrum:secret@db.example.internal:5432/cadastrum"
@@ -69,7 +68,7 @@ The migration creates the internal `cadastrum` schema and read-only
 `cadastrum_reader` `USAGE` on `catalog_v1` and `SELECT` on its views,
 with no direct access to `cadastrum.*`.
 
-### 3. Run an offline reconciliation dry-run
+### Preview reconciliation offline
 
 Before writing anything to PostgreSQL, you can test identity merging, source
 precedence, drift, and quality findings locally against JSON `Import` files:
@@ -84,17 +83,17 @@ Pass `-o json` on any non-daemon CLI command (`check-config`, `explain`,
 `migrate`, `sync`, `push`, `export-enrichment`, `commands`) for structured JSON
 output.
 
-### 4. Start the server and cyclic scheduler
+### Start the server
 
 ```bash
 cadastrum serve -c /etc/cadastrum/cadastrum.toml
 ```
 
-On startup, `cadastrum serve` applies pending migrations, starts the cyclic
-source sync loop, and serves the REST API, `/metrics`, `/mcp`, and the embedded
-read-only explorer on `[server].listen`.
+On startup, `cadastrum serve` applies pending migrations, begins polling
+configured pull sources, and serves the REST API and `/metrics` on
+`[server].listen`. Explorer and MCP are available when enabled.
 
-### 5. Push a custom source import
+### Push a custom source import
 
 For systems without a native pull connector, push a canonical `Import` JSON
 payload via the CLI or `POST /api/v1/ingest/{source}`:

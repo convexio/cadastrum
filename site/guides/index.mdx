@@ -1,0 +1,77 @@
+---
+id: index
+slug: /
+title: Overview
+description: Read-only operational entity and enrichment catalog backed by PostgreSQL 18.
+---
+
+# Cadastrum Documentation
+
+Cadastrum is an open-source catalog for infrastructure and service inventory.
+It combines records from existing systems and serves the active catalog
+through read-only APIs and PostgreSQL 18 views.
+
+<svg
+  aria-labelledby="catalog-flow-title"
+  aria-describedby="catalog-flow-description"
+  role="img"
+  viewBox="0 0 416 294"
+  width="416"
+  height="294"
+  style={{ display: 'block', margin: '1.5rem auto', maxWidth: '100%', height: 'auto' }}
+>
+  <title id="catalog-flow-title">From inventory sources to catalog consumers</title>
+  <desc id="catalog-flow-description">
+    Pull connectors and push imports feed Cadastrum, which reconciles the data
+    and checks guard limits before activating a snapshot. Consumers query the
+    active catalog or load enrichment bundles.
+  </desc>
+  <g strokeWidth="1.5">
+    <rect x="1" y="1" width="414" height="70" rx="6" fill="var(--ifm-background-surface-color)" stroke="var(--ifm-color-emphasis-500)" />
+    <rect x="1" y="105" width="414" height="84" rx="6" fill="var(--ifm-menu-color-background-active)" stroke="var(--ifm-color-primary)" />
+    <rect x="1" y="223" width="414" height="70" rx="6" fill="var(--ifm-background-surface-color)" stroke="var(--ifm-color-emphasis-500)" />
+  </g>
+  <path d="M208 76v23m-6-6 6 6 6-6 M208 194v23m-6-6 6 6 6-6" fill="none" stroke="var(--ifm-color-primary)" strokeWidth="2" />
+  <g textAnchor="middle" fill="var(--ifm-font-color-base)" fontSize="16">
+    <text x="208" y="30" fontSize="18" fontWeight="600">Inventory sources</text>
+    <text x="208" y="53">Pull connectors and push imports</text>
+    <text x="208" y="133" fontSize="18" fontWeight="600">Cadastrum</text>
+    <text x="208" y="155">Match records and check guard limits</text>
+    <text x="208" y="176">Activate a catalog snapshot</text>
+    <text x="208" y="252" fontSize="18" fontWeight="600">Catalog consumers</text>
+    <text x="208" y="275">Explorer, SQL, HTTP, MCP and bundles</text>
+  </g>
+</svg>
+
+## Core capabilities
+
+- **Reconcile inventory.** Match records on exact identifiers such as FQDN
+  and serial number, trace resolved values to their sources, and review
+  ambiguous matches and configuration drift.
+- **Query the catalog.** Inspect entities and topology in Explorer or through
+  the HTTP API, MCP, or PostgreSQL `catalog_v1` views.
+- **Enrich telemetry.** Publish CSV and JSON lookups to a file or OCI
+  registry, or fetch them over HTTP.
+
+## Where to start
+
+- [Quickstart](/quickstart) — Run Cadastrum locally with Docker Compose or CLI
+  and query your first reconciled snapshot.
+- [Explorer](/explorer) — Trace a value to its source or compare snapshots.
+- [Connectors & Ingestion](/connectors) — Configure cyclic pull connectors and
+  authenticated push ingestion.
+- [Reconciliation, Provenance & Drift](/reconciliation) — Understand identity
+  keys, source precedence, ambiguity quarantine, drift detection, and
+  blast-radius guards.
+- [Enrichment Bundles](/enrichment) — Deliver CSV or JSON lookups to a
+  telemetry pipeline.
+- [Ecosystem Integrations](/integrations) — Connect Grafana (`catalog_v1.*`),
+  Strataplane, Excubio, and Obsigio (`/mcp`).
+- [Kubernetes & Helm Deployment](/kubernetes) — Install the Helm chart,
+  configure TLS, and add monitoring.
+
+For design specifications and HTTP schemas, see the
+[Architecture Reference](/reference/architecture),
+[Roadmap](/reference/roadmap), and
+[OpenAPI Reference](/api/cadastrum-api). A running server also serves its
+OpenAPI document at `GET /api/v1/openapi.json`.

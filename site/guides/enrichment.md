@@ -1,22 +1,19 @@
 ---
 title: Enrichment Bundles
-description: Compile deterministic CSV, role-aware JSON v1, and OCI enrichment artifacts for Vector, Logstash, OpenTelemetry Collector, and Grafana Alloy.
+description: Export catalog lookups as CSV or JSON and deliver them by file, HTTP, or OCI registry.
 ---
 
 # Enrichment Bundles
 
-Telemetry pipelines need fast, local, reliable metadata lookups without
-querying upstream CMDBs or directories on every log line or metric sample.
-Cadastrum compiles active snapshots into **deterministic, checksummed,
-TTL-bounded enrichment bundles** ready for Vector, Logstash, OpenTelemetry
-Collector, and Grafana Alloy.
+Export lookups from the active snapshot so your telemetry pipeline can add
+catalog metadata to events. Use CSV for tabular lookups or JSON v1 for
+lookups scoped by cluster, hostname, or role.
 
 ## Bundle formats
 
 ### CSV (`format = "csv"`)
 
-Generates a deterministic RFC 4180 CSV sorted by `entity_id` for Vector
-`enrichment_tables` and Logstash `translate` filters. The default columns are
+Generates an RFC 4180 CSV sorted by `entity_id`. The default columns are
 `entity_id`, `name`, `fqdn`, `ip`, `class`, `owner_group`, `org_path`, and `services`.
 To include custom attributes, list their names in `columns` alongside the
 standard columns you want to keep. Use plain names such as `environment` and
@@ -35,13 +32,11 @@ The `__cadastrum_metadata__` header contains the following fields.
 - `entry_count` and `suppressed_ambiguous_ips`
 - `sources` present in the snapshot
 
-**Ambiguity suppression:** When multiple present entities share an overlapping
-private IP address across clusters or VRFs, Cadastrum refuses to emit an unsafe
-global `<ip>` fallback entry and keeps only unambiguous scoped keys
-(`<cluster>|<ip>` and `host|<fqdn>`), preventing misattributed security logs or
-alert routing.
+When multiple present entities share an IP address, Cadastrum omits the
+global `<ip>` entry. Use a scoped key such as `<cluster>|<ip>` or
+`host|<fqdn>` where available.
 
-## Configuration
+## Configure a bundle
 
 Define one or more `[[enrichment]]` bundles in `cadastrum.toml`:
 
@@ -62,29 +57,45 @@ output_path = "/var/lib/cadastrum/enrichment/vector-hosts.csv"
 columns = ["entity_id", "name", "fqdn", "ip", "class", "owner_group", "org_path", "services"]
 ```
 
-If any source listed in `required_sources` is absent from the active snapshot,
-bundle compilation fails closed and retains the last valid artifact on disk.
+Every source listed in `required_sources` must have records in the active
+snapshot. If a source is missing, Cadastrum skips publication, leaves the
+previous file or registry artifact in place, and returns HTTP `412` for
+bundle downloads.
 
-## Delivery surfaces
+## Deliver bundles to consumers
 
-1. **Atomic local filesystem swap:** When `output_path` is set, Cadastrum
-   writes to a temporary file in the same directory and atomically renames it
-   only when the SHA-256 digest changes, so sidecars and reload watchers never
-   observe partial files.
-2. **HTTP with `ETag` / `If-None-Match`:** Fetch bundles on demand from
-   `GET /api/v1/enrichment/{name}` with a `reader` bearer token. Unchanged
-   polls return `304 Not Modified`.
-3. **CLI export:** Generate or inspect a bundle directly from the active
-   snapshot:
+- **Local file**. Set `output_path` to replace the file atomically when its
+  contents change. Cadastrum writes a `.meta.json` sidecar alongside it.
+- **HTTP**. Fetch `GET /api/v1/enrichment/{name}` with a reader bearer token.
+  Send the last `ETag` in `If-None-Match` to receive `304 Not Modified` when
+  the bundle is unchanged.
+- **CLI**. Export a bundle from the active snapshot.
    ```bash
    cadastrum export-enrichment \
      -c /etc/cadastrum/cadastrum.toml \
      --bundle vector-hosts-csv \
      --out /var/lib/cadastrum/enrichment/vector-hosts.csv
    ```
-4. **OCI artifact packaging:** Deterministic tarballs built from compiled
-   bundles can be distributed through internal OCI registries for air-gapped or
-   fleet-wide delivery.
+- **OCI registry**. Set `oci_target` on a CSV or JSON bundle, for example
+  `registry.example.org/catalog/hosts:v1`. On snapshot activation, Cadastrum
+  pushes a manifest at that tag. Its compressed layer contains the lookup
+  file and its metadata. Set `CADASTRUM_OCI_TOKEN` if the registry requires
+  a bearer token. A failed push is logged and the snapshot stays active.
+
+## Check bundle freshness
+
+`ttl_seconds` sets the expiry timestamp in metadata. Consumers decide what
+to do with expired data. A successful download or `304` alone does not
+establish freshness.
+
+- For JSON v1, check `__cadastrum_metadata__.expires_at` in the bundle.
+- For CSV delivered through OCI, check `expires_at` in the artifact's
+  `.meta.json` file. Local file exports also include that field. A local
+  sidecar may keep its old expiry when the CSV bytes stay the same because
+  unchanged files and their metadata are left in place.
+- For CSV over HTTP, use the [active snapshot](/api/get-active-snapshot)'s
+  `activated_at` and the configured `ttl_seconds` to monitor snapshot age.
+  The CSV body contains only lookup rows.
 
 ## Vector example
 
@@ -125,7 +136,5 @@ transforms:
       }
 ```
 
-For Logstash, OpenTelemetry Collector, or Grafana Alloy, point the file lookup
-processor or HTTP fetcher at `/api/v1/enrichment/{name}` using conditional
-`If-None-Match` requests and check `__cadastrum_metadata__.expires_at` to alert
-if an artifact goes stale.
+For other pipelines, configure the consumer to fetch and load CSV or JSON v1.
+See [Consume enrichment bundles](/integrations#consume-enrichment-bundles).
