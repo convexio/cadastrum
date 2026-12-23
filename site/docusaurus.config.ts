@@ -34,7 +34,7 @@ const codeTheme = (theme: typeof prism.github, colors: Record<string, string> = 
 const config: Config = {
 	title: 'Cadastrum',
 	tagline: 'Read-only operational entity and enrichment catalog on PostgreSQL',
-	favicon: 'img/cadastrum-mark.svg',
+	favicon: 'img/cadastrum-favicon.svg',
 	url: siteUrl,
 	baseUrl: process.env.CADASTRUM_SITE_BASE ?? '/',
 	onBrokenLinks: 'throw',
@@ -151,6 +151,7 @@ const config: Config = {
 		mermaid: { theme: { light: 'neutral', dark: 'dark' } },
 		footer: {
 			style: 'dark',
+			logo: { alt: '', src: 'img/cadastrum-mark.svg', width: 32, height: 32 },
 			links: [
 				{
 					title: 'Documentation',

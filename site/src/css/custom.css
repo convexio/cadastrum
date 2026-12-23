@@ -21,39 +21,11 @@
 	--cad-docs-font-sans: var(--cad-font-sans);
 }
 
-/* Mirror branding/palette.css .dark tokens for Docusaurus html[data-theme='dark']. */
 html[data-theme='dark'] {
-	--cad-background: oklch(0.145 0.012 252);
-	--cad-foreground: oklch(0.965 0.005 248);
-	--cad-card: oklch(0.195 0.014 252);
-	--cad-card-foreground: oklch(0.965 0.005 248);
-	--cad-popover: oklch(0.195 0.014 252);
-	--cad-popover-foreground: oklch(0.965 0.005 248);
-	--cad-muted: oklch(0.255 0.015 252);
-	--cad-muted-foreground: oklch(0.75 0.016 248);
-	--cad-accent: oklch(0.26 0.018 252);
-	--cad-accent-foreground: oklch(0.965 0.005 248);
-	--cad-border: oklch(0.32 0.016 252);
-	--cad-input: oklch(0.6 0.02 248);
-	--cad-ring: oklch(0.72 0.11 248);
-	--cad-primary: oklch(0.68 0.13 248);
-	--cad-primary-foreground: oklch(0.14 0.015 252);
-
-	--cad-docs-background: var(--cad-background);
-	--cad-docs-surface: var(--cad-card);
 	--cad-docs-sidebar: oklch(0.13 0.011 252);
-	--cad-docs-foreground: var(--cad-foreground);
-	--cad-docs-muted: var(--cad-muted);
-	--cad-docs-muted-foreground: var(--cad-muted-foreground);
-	--cad-docs-border: var(--cad-border);
-	--cad-docs-input: var(--cad-input);
 	--cad-docs-code-background: oklch(0.125 0.01 252);
-	--cad-docs-link: var(--cad-primary);
 	--cad-docs-selection-muted: oklch(0.26 0.032 250);
-	--cad-docs-action: var(--cad-primary);
 	--cad-docs-action-hover: oklch(0.74 0.13 248);
-	--cad-docs-action-foreground: var(--cad-primary-foreground);
-	--cad-docs-focus: var(--cad-ring);
 }
 
 :root,
