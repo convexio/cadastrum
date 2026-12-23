@@ -23,6 +23,10 @@ run = [
 description = "Generate API reference pages and build the Docusaurus documentation site"
 run = "npm --prefix site run build"
 
+[tasks.docs-shots]
+description = "Capture Explorer UI screenshots (light and dark) into site/static/shots using the Playwright Docker image"
+run = "npm --prefix web run shots:docker"
+
 [tasks.lint]
 description = "Format, clippy, supply-chain, web lint, and hook validation"
 run = [
