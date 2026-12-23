@@ -18,6 +18,7 @@ skills = [
   "deslop",
   "human-centered-design",
   "convexio-legacy-cleanup",
+  "convexio-release",
   "forgejo-ci",
 ]
 architecture = "docs/architecture.md"
@@ -42,7 +43,11 @@ version_files = [
 migrations_dir = "crates/cadastrum-store/migrations/"
 # The mirrored tag publishes the distroless OCI image and Helm OCI chart
 # to the same channel. The docs image is promoted separately on main.
-channels = ["ghcr"]
+cadence_soft_days = 14
+cadence_hard_days = 30
+ops_app = "cadastrum"
+oci_images = ["convexio/cadastrum-docs"]
+channels = ["ghcr", "forgejo_oci", "forgejo_release"]
 verify_command = "mise run check && bash scripts/check-public-hygiene.sh && ci-kit repo-lint --root . && bash scripts/chart-check"
 # Before tagging, require green checks with schemas available, closure of
 # P1 #6, #7 and #8, zero High or Critical CVEs in fresh Rust, npm and
@@ -141,3 +146,15 @@ harness = "codex"
 agent_identity = "obsigio-arch"
 sandbox_profile = "obsigio-coding-kata"
 prompt_hint = "Follow `convexio-legacy-cleanup` to run a read-only audit for obsolete backwards-compatibility shims, legacy config/API aliases, dead code, stale feature flags, and unused helpers or scripts. Cross-check callers across read-only sibling repositories in `/workspace/.context/convexio/*` (and `/tmp/obsigio-ci-kit`) before recommending removal, emit `artifacts/legacy-cleanup-scorecard.json`, and file at most 3 deduped Forgejo issues labeled `agent:finding` + `needs-triage` (never `agent:ready` — human promotion required) without editing repository code."
+
+[[cadences]]
+slug = "weekly-release-readiness"
+title = "Biweekly release readiness check"
+discipline = "release-readiness"
+watermark = "quality_signal"
+soft_days = 14
+hard_days = 30
+harness = "codex"
+agent_identity = "obsigio-arch"
+sandbox_profile = "obsigio-coding-kata"
+prompt_hint = "Follow `convexio-release` Phase 0: run `convexio-release-preflight --since-last-tag --json` to assess whether a Cadastrum release is warranted based on user-facing features, fixes, migrations, or security advisories. Record a `quality_signal` (`release-readiness`) and either exit cleanly when only internal/chore commits exist or open/update a deduped `needs-triage` release-prep issue when warranted."
