@@ -1,12 +1,12 @@
 ---
 title: Kubernetes & Helm Deployment
-description: Deploy Cadastrum on Kubernetes or OpenShift with Restricted Pod Security Standards, PQC TLS, and Prometheus observability.
+description: Deploy Cadastrum on Kubernetes or OpenShift with Helm and configure access, TLS, and monitoring.
 ---
 
 # Kubernetes & Helm Deployment
 
-Cadastrum includes a production Helm chart in `charts/cadastrum` built for
-both standard Kubernetes clusters and OpenShift's restricted-v2 SCC.
+Use the Helm chart in `charts/cadastrum` to deploy Cadastrum on Kubernetes
+or OpenShift.
 
 ## Security posture by default
 
@@ -22,7 +22,7 @@ The chart enforces Restricted Pod Security Standards out of the box:
   mounted at `/var/lib/cadastrum/enrichment` for atomic bundle swaps while the
   container root filesystem stays read-only
 
-## 1. Create the credentials Secret
+## Create the credentials Secret
 
 Provision PostgreSQL credentials and scoped bearer tokens through your cluster
 secret manager (such as External Secrets Operator or Sealed Secrets) into a
@@ -42,7 +42,7 @@ stringData:
   CADASTRUM_ADMIN_TOKEN: "replace-with-random-admin-token"
 ```
 
-## 2. Configure Helm values
+## Configure Helm values
 
 Create a `values-prod.yaml` referencing `existingSecret`, your `[model]`
 precedence and guards, and your `[[sources]]` and `[[enrichment]]` definitions:
@@ -112,13 +112,17 @@ on port 5432 in `cadastrum`, the namespace of `postgres.cadastrum.svc`.
 Adjust the DNS rule for your cluster and add an egress rule for each pull
 source's destination and port.
 
+With the example's `allow_anonymous_read = false`, REST catalog reads and
+`POST /mcp` require a reader or admin bearer token. Turning on anonymous
+reads also permits tokenless requests to MCP whenever it is enabled.
+
 Use one replica for sync-heavy deployments until Cadastrum supports leader
 election. Each replica runs its own scheduler and polls every enabled pull
 source. A transaction-scoped PostgreSQL advisory lock serializes only import
 writes and merges. Matching content hashes let Cadastrum skip storing and
 merging unchanged imports, but each replica still fetches them.
 
-## 3. Install or upgrade
+## Install or upgrade
 
 ```bash
 helm upgrade --install cadastrum ./charts/cadastrum \
@@ -127,11 +131,12 @@ helm upgrade --install cadastrum ./charts/cadastrum \
   -f values-prod.yaml
 ```
 
-## PQC-ready TLS & mTLS
+## Configure server TLS
 
-Cadastrum supports TLS 1.3 with hybrid post-quantum key exchange
-(`X25519MLKEM768`) and automatic live certificate reload without pod restarts.
-Mount a TLS Secret containing `tls.crt` and `tls.key` for server TLS.
+Cadastrum's HTTPS listener supports TLS 1.2 and TLS 1.3. TLS 1.3 prefers
+hybrid post-quantum key exchange (`X25519MLKEM768`) when the client supports it.
+Mount a TLS Secret containing `tls.crt` and `tls.key`. Cadastrum reloads
+certificate changes without a pod restart.
 
 ```yaml
 tls:
@@ -151,9 +156,9 @@ reload_interval_seconds = 60
 
 Setting `client_ca_path` enables mutual TLS on **every connection**. The
 `/healthz` and `/readyz` probes and the Prometheus scrape of `/metrics` must
-also present a trusted client certificate. There is no unauthenticated
-fallback. The chart's default probes and ServiceMonitor do not send client
-certificates. Omit `client_ca_path` until all clients can present them.
+also present a trusted client certificate. The chart's default probes and
+ServiceMonitor do not send client certificates. Omit `client_ca_path` until
+all clients can present them.
 
 ## OpenShift Route & observability
 

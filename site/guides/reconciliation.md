@@ -1,19 +1,17 @@
 ---
 title: Reconciliation, Provenance & Drift
-description: How Cadastrum deterministically merges multi-source entities, tracks attribute provenance, quarantines ambiguities, and enforces blast-radius guards.
+description: Trace merged values to their sources, review ambiguous records, and set limits on import and snapshot changes.
 ---
 
 # Reconciliation, Provenance & Drift
 
-Reconciliation in Cadastrum is **pure, deterministic, and fail-closed**. Given
-the same source imports, reconciliation model, and prior ID map, Cadastrum
-always produces the exact same canonical entities, provenance map, service
-hierarchy, drift findings, and quality issues.
+Use this guide to understand why records merged, trace a value to its source,
+and set limits before new data reaches the active catalog.
 
 ## Identity reconciliation
 
-Multi-source entity records are merged transitively using Union-Find across
-explicit **exact identity keys**:
+By default, Cadastrum matches records across sources using these exact keys.
+Records can also match through a shared third record.
 
 - `fqdn` — normalized fully-qualified domain name
 - `serial` — hardware or chassis serial number
@@ -35,16 +33,16 @@ identity merges.
   include `0`, `n/a`, `unknown`, `default string`, and the nil UUID
   (`00000000-0000-0000-0000-000000000000`). Setting `[model].placeholders`
   replaces the default list.
-- **Intra-source collision quarantine:** If a transitive identity component
-  contains two distinct records from the *same* source, Cadastrum splits the
-  component into individual records and flags each one as `ambiguous_key`.
-- **Stable entity IDs:** Cadastrum retains the prior
-  `(source, source_ref) -> entity_id` mapping so canonical entity identifiers
-  stay stable across snapshots even as additional sources attach to an entity.
+- **Same-source collisions:** If a group of matches contains two records from
+  the same source, Cadastrum keeps every record in the group separate and
+  flags each one as `ambiguous_key`.
+- **Stable entity IDs:** Cadastrum uses the previous snapshot's source
+  records to preserve entity IDs as additional sources report the entity.
 
-## Per-attribute source precedence & provenance
+## Set source precedence and trace a value
 
-Configure source authority in `[model]`:
+List sources from highest to lowest priority in `[model].precedence`.
+Unlisted sources follow in name order.
 
 ```toml
 [model]
@@ -55,14 +53,20 @@ min_entities = 100
 max_change_pct = 0.35
 ```
 
-For each canonical attribute (`name`, `class`, `owner_group`, `org_path`,
-`state`, and custom `attrs`), Cadastrum picks the highest-precedence non-empty
-value and records the winning source in the entity's `provenance` map. Consumers
-can inspect attribute lineage through:
+Precedence selects values for fields such as `name`, `class`, `owner_group`,
+`org_path`, and custom attributes. Use
+[`[model.attributes]`](/reference/configuration#model) to set the source
+order for an individual field.
+
+An entity is `present` if any matched record reports it present. It is
+`absent` when all matched records report it absent. This rule produces no
+single winning source for `state`.
+
+Find the winning source for an attribute in one of these places.
 
 - `GET /api/v1/entities/{id}`
 - The `provenance` column of `catalog_v1.entities`
-- The embedded read-only explorer UI
+- [**Attribute Provenance** in Explorer](/explorer#find-the-source-of-an-attribute)
 
 To see which source records belong to each entity, query
 `catalog_v1.entity_provenance`. It maps each `source` and `source_ref` pair
@@ -76,10 +80,8 @@ as `owner_group` and `criticality` from ancestor services.
 
 ## Desired-vs-actual drift
 
-Sources that model both intended state (`desired_spec`, such as Ansible
-Automation Platform inventory or Git manifests) and observed runtime state
-(`actual_result`, such as job outcomes, Kubernetes status, or fleet check-ins)
-automatically produce structured drift records:
+When a source record includes both `desired_spec` and `actual_result`,
+Cadastrum reports differences between those values.
 
 - Exposed via `GET /api/v1/drifts`
 - Exposed in PostgreSQL at `catalog_v1.entity_drift`
@@ -87,8 +89,7 @@ automatically produce structured drift records:
 
 ## Data-quality findings
 
-Reconciliation emits typed quality issues instead of silently dropping or
-corrupting data:
+Use these findings to trace matching, normalization, or drift problems.
 
 | Finding Kind | Meaning |
 | --- | --- |
@@ -102,35 +103,37 @@ corrupting data:
 Inspect active quality findings via `GET /api/v1/quality` or
 `catalog_v1.quality_issues`.
 
-## Blast-radius guards & immutable snapshots
+## Limit import and snapshot changes
 
-Before activating a candidate snapshot, Cadastrum evaluates both per-source and
-global blast-radius guards:
+Cadastrum checks entity counts at two stages.
 
-- `min_entities` / `max_entities` — rejects truncated or runaway imports.
-- `max_change_pct` — limits the increase or decrease in **total entity count**
-  relative to the previous snapshot (or the previous accepted import for a
-  source). With `0.35`, a change of more than 35% fails this guard. Replacing
-  every entity at the same count passes it. The guard skips the comparison
-  when the previous count is zero or absent.
+1. **Before accepting an import**, the source's `guards` check the
+   normalized count with its previous accepted import. On failure, Cadastrum
+   records a rejected import and keeps the previous accepted one. For push
+   requests this returns HTTP `422`. Find scheduled pull failures in the
+   [import history](/api/list-imports).
+2. **Before activating a snapshot**, `[model.guards]` checks the merged
+   count with the active snapshot. On failure, Cadastrum records a rejected
+   snapshot with the reason and keeps serving the previous active snapshot.
+   The accepted imports remain available for the next reconciliation.
 
-If any guard fails, the candidate snapshot is recorded as **rejected** with its
-exact reason, while the previously active snapshot remains live for all SQL,
-HTTP, enrichment, and MCP consumers.
+Both stages support `min_entities`, `max_entities`, and `max_change_pct`.
+With `max_change_pct = 0.35`, a count increase or decrease of more than 35%
+fails. Replacing records at the same count passes the percentage check. The
+percentage check is skipped when the previous count is zero or unavailable.
 
-When a snapshot passes all guards, Cadastrum atomically activates the new
-numbered snapshot, records state and attribute transitions in `entity_change`,
-and triggers enrichment bundle recompilation.
+When a snapshot passes, Cadastrum activates it, records entity changes,
+and compiles enrichment bundles with a file or registry destination.
 
 Call `POST /api/v1/admin/prune` with an admin bearer token to delete
 `entity_change` rows older than `[retention].change_log_days`. The same call
 expires superseded snapshots beyond `[retention].snapshots_to_keep`.
 Cadastrum does not schedule pruning.
 
-## Offline dry-run with `cadastrum explain`
+## Preview a merge offline
 
-Use `cadastrum explain` to preview merges, drifts, and quality issues before
-deploying new precedence rules or connector queries:
+Run `cadastrum explain` with saved imports before deploying new precedence
+rules or connector queries.
 
 ```bash
 cadastrum explain -c /etc/cadastrum/cadastrum.toml \
@@ -138,3 +141,11 @@ cadastrum explain -c /etc/cadastrum/cadastrum.toml \
   infoblox=samples/ipam.json \
   -o json
 ```
+
+In the JSON output, use `records` to see which source records joined an
+entity, `rows.entities` to check resolved values and their winning sources,
+and `rows.quality_issues` to see reported ambiguities. The command uses only
+the supplied imports, so it has no prior snapshot IDs or counts for comparison.
+It treats inputs as push imports for class mapping and skips the acceptance
+and activation guards. With no configured precedence, it uses the order of
+the command-line inputs.

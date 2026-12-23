@@ -5,9 +5,8 @@ description: Integrate Cadastrum with Grafana (catalog_v1 SQL views), Strataplan
 
 # Ecosystem Integrations
 
-Cadastrum is standalone and vendor-neutral, while exposing native, typed
-interfaces for SQL analytics, fleet management, deterministic event
-correlation, and grounded AI operations.
+Connect tools to Cadastrum to query inventory, compare fleet membership,
+trace dependencies, or enrich events.
 
 ## Grafana & SQL consumers (`catalog_v1.*`)
 
@@ -71,10 +70,9 @@ address_kind = "fqdn"
 os = "Linux"
 ```
 
-## Excubio (deterministic event correlation)
+## Excubio (event correlation)
 
-Cadastrum's reconciliation engine (`cadastrum-core`) shares its canonical
-entity, alias, service, and topology graph model with **Excubio**:
+Use these endpoints to load inventory into Excubio and investigate impact.
 
 - **`GET /api/v1/snapshots/active/excubio`:** Streams active canonical
   entities, aliases, services, entity-service mappings, topology edges, and
@@ -95,13 +93,20 @@ edges between them. A negative `hop` identifies a dependent, zero marks the
 root and a positive value identifies a dependency. If `truncated` is `true`,
 query a neighboring entity to explore beyond the cap.
 
+## Consume enrichment bundles
+
+Use the [Vector example](/enrichment#vector-example) to load a CSV lookup.
+Logstash, OpenTelemetry Collector, and Grafana Alloy have no dedicated
+Cadastrum connectors. To use a bundle with any of them, configure a consumer
+pipeline or sync job that can fetch and load the chosen file format.
+For delivery and expiry metadata, see [Enrichment Bundles](/enrichment).
+
 ## Obsigio & AI agents (read-only `/mcp`)
 
-When `[server].enable_mcp = true`, Cadastrum serves a **strictly read-only**
-Model Context Protocol (MCP) JSON-RPC 2.0 endpoint at `POST /mcp`
-(authenticated with a `reader` bearer token). It exposes zero mutation tools,
-allowing **Obsigio** IT Ops Spaces and engineering agents to ground incident
-triage and change reviews in verified infrastructure data.
+Set `[server].enable_mcp = true` to let Obsigio or another MCP client look up
+inventory and dependencies at `POST /mcp`. The endpoint accepts a reader or
+admin bearer token by default. With `[auth].allow_anonymous_read = true`,
+MCP read requests also work without a token.
 
 ### Available read-only MCP tools
 

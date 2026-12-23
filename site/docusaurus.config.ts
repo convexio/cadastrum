@@ -85,7 +85,8 @@ const config: Config = {
 				path: '../docs',
 				routeBasePath: 'reference',
 				sidebarPath: './sidebars.reference.ts',
-				include: ['**/*.md']
+				include: ['**/*.md'],
+				exclude: ['dev/**']
 			}
 		],
 		[

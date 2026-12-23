@@ -3,6 +3,9 @@ title: Explorer
 description: Find an entity, trace its dependencies and compare catalog snapshots in the read-only explorer.
 ---
 
+import ThemedImage from '@theme/ThemedImage';
+import useBaseUrl from '@docusaurus/useBaseUrl';
+
 # Explorer
 
 Use the read-only explorer to find the source of an unexpected value,
@@ -38,6 +41,14 @@ source you expect to see. A failed import can leave an older value in place.
    with **Winning Source**. If the value is unexpected, check the
    [precedence rules](/reference/configuration#model).
 
+<ThemedImage
+  alt="Attribute Provenance table showing Linux as the resolved OS and ldap as its winning source"
+  sources={{
+    light: useBaseUrl('/img/explorer/entity-provenance.light.png'),
+    dark: useBaseUrl('/img/explorer/entity-provenance.dark.png'),
+  }}
+/>
+
 ## Trace dependencies and assess impact
 
 On the entity detail page, go to **Topology Neighborhood** › **Flow**.
@@ -55,6 +66,14 @@ The graph appears when the entity has directed edges. Start at
 - Select **Compute Blast Radius** to see counts of impacted entities and
   services. Follow an affected entity ID under **Blast Radius** to inspect it.
 
+<ThemedImage
+  alt="Topology Flow showing the Payments Core service selected in the Dependents column, with its details open beside the graph"
+  sources={{
+    light: useBaseUrl('/img/explorer/entity-topology.light.png'),
+    dark: useBaseUrl('/img/explorer/entity-topology.dark.png'),
+  }}
+/>
+
 For the same neighborhood in an API client, see
 [Query a topology neighborhood](/integrations#query-a-topology-neighborhood).
 
@@ -69,6 +88,15 @@ For the same neighborhood in an API client, see
 - **Quality** lists data issues and ambiguities. Filter by kind, source or
   detail. Read **Issue Kind** and **Detail** together, especially when
   there is no linked entity.
+
+<ThemedImage
+  alt="Drift results showing that the aap source expected four CPUs for app01 and observed two"
+  style={{ width: '100%', aspectRatio: '1280 / 300', objectFit: 'cover', objectPosition: 'top' }}
+  sources={{
+    light: useBaseUrl('/img/explorer/drift.light.png'),
+    dark: useBaseUrl('/img/explorer/drift.dark.png'),
+  }}
+/>
 
 ## Compare snapshots and follow a change
 
@@ -86,3 +114,11 @@ explorer compares the latest pair automatically and displays the trend chart.
 4. Open **Changes** and filter the latest 200 entries by entity ID or change
    kind. Compare **Timestamp**, **State Transition** and **Attribute Diff**
    to trace individual changes. Select an entity ID to open its detail page.
+
+<ThemedImage
+  alt="Snapshots and Diff showing one added entity, one updated entity with a changed OS, and the snapshot trends chart"
+  sources={{
+    light: useBaseUrl('/img/explorer/snapshots.light.png'),
+    dark: useBaseUrl('/img/explorer/snapshots.dark.png'),
+  }}
+/>
