@@ -7,7 +7,7 @@
 //!   ambiguous addresses, stamped with `__cadastrum_metadata__` (schema, generation, SHA-256,
 //!   expiry TTL, and source completeness).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::path::Path;
 
@@ -62,15 +62,15 @@ pub fn compile_bundle(
     }
 
     // Build lookup indexes from snapshot.
-    let mut entity_services: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut entity_services: HashMap<&str, Vec<&str>> = HashMap::with_capacity(snapshot.rows.entity_services.len());
     for (eid, sid) in &snapshot.rows.entity_services {
         if let Some(svc) = snapshot.rows.services.get(sid) {
             entity_services.entry(eid.as_str()).or_default().push(svc.name.as_str());
         }
     }
     let mut ip_to_entities: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    let mut entity_fqdns: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    let mut entity_ips: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut entity_fqdns: HashMap<&str, Vec<&str>> = HashMap::with_capacity(snapshot.rows.entities.len());
+    let mut entity_ips: HashMap<&str, Vec<&str>> = HashMap::with_capacity(snapshot.rows.entities.len());
     for ((alias, eid), kind) in &snapshot.rows.aliases {
         let Some(ent) = snapshot.rows.entities.get(eid) else { continue };
         if ent.state != EntityState::Present {
@@ -149,17 +149,19 @@ pub fn compile_bundle(
         }
         EnrichmentFormat::JsonV1 => {
             let mut entries: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+            let mut entity_json_cache: HashMap<&str, serde_json::Value> = HashMap::with_capacity(snapshot.rows.entities.len());
             let mut suppressed_ambiguous_ips = 0usize;
 
             for (ip, owners) in &ip_to_entities {
                 if owners.len() > 1 {
                     // Cluster-scoped entities emit `<cluster>|<ip>` instead of colliding globally.
                     let mut emitted_scoped = false;
-                    for eid in owners {
-                        let ent = &snapshot.rows.entities[*eid];
+                    for &eid in owners {
+                        let ent = &snapshot.rows.entities[eid];
                         if let Some(cluster) = ent.attrs.get("cluster") {
                             let scoped_key = format!("{cluster}|{ip}");
-                            entries.insert(scoped_key, entity_enrichment_json(eid, ent, &entity_services));
+                            let val = entity_json_cache.entry(eid).or_insert_with(|| entity_enrichment_json(eid, ent, &entity_services)).clone();
+                            entries.insert(scoped_key, val);
                             emitted_scoped = true;
                         }
                     }
@@ -170,26 +172,28 @@ pub fn compile_bundle(
                 }
                 let eid = *owners.iter().next().expect("non-empty");
                 let ent = &snapshot.rows.entities[eid];
+                let val = entity_json_cache.entry(eid).or_insert_with(|| entity_enrichment_json(eid, ent, &entity_services)).clone();
                 if matches!(ent.class.as_str(), "container" | "workload" | "namespace")
                     && let Some(cluster) = ent.attrs.get("cluster")
                 {
-                    entries.insert(format!("{cluster}|{ip}"), entity_enrichment_json(eid, ent, &entity_services));
+                    entries.insert(format!("{cluster}|{ip}"), val);
                 } else {
-                    entries.insert((*ip).to_owned(), entity_enrichment_json(eid, ent, &entity_services));
+                    entries.insert((*ip).to_owned(), val);
                 }
             }
 
-            for (eid, fqdns) in &entity_fqdns {
-                let ent = &snapshot.rows.entities[*eid];
+            for (&eid, fqdns) in &entity_fqdns {
+                let ent = &snapshot.rows.entities[eid];
+                let val = entity_json_cache.entry(eid).or_insert_with(|| entity_enrichment_json(eid, ent, &entity_services));
                 for fqdn in fqdns {
-                    entries.insert(format!("host|{fqdn}"), entity_enrichment_json(eid, ent, &entity_services));
+                    entries.insert(format!("host|{fqdn}"), val.clone());
                 }
             }
 
             // Emit destination tuples (`destination|<proto>|<ip>|<port>`) for entities declaring
             // listeners/service_ports (e.g. `tcp:443,tcp:8443` or `443`) on unambiguous IPs.
-            for (eid, ips) in &entity_ips {
-                let ent = &snapshot.rows.entities[*eid];
+            for (&eid, ips) in &entity_ips {
+                let ent = &snapshot.rows.entities[eid];
                 let Some(raw_ports) = ent.attrs.get("service_ports").or_else(|| ent.attrs.get("listeners")) else {
                     continue;
                 };
@@ -208,10 +212,14 @@ pub fn compile_bundle(
                     })
                     .filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit()) && !port.is_empty())
                     .collect();
+                if parsed_ports.is_empty() {
+                    continue;
+                }
+                let val = entity_json_cache.entry(eid).or_insert_with(|| entity_enrichment_json(eid, ent, &entity_services));
                 for ip in ips {
                     if ip_to_entities.get(ip).is_some_and(|owners| owners.len() == 1) {
                         for (proto, port) in &parsed_ports {
-                            entries.insert(format!("destination|{proto}|{ip}|{port}"), entity_enrichment_json(eid, ent, &entity_services));
+                            entries.insert(format!("destination|{proto}|{ip}|{port}"), val.clone());
                         }
                     }
                 }
@@ -249,7 +257,7 @@ pub fn compile_bundle(
     }
 }
 
-fn entity_enrichment_json(eid: &str, ent: &cadastrum_core::EntityRow, entity_services: &BTreeMap<&str, Vec<&str>>) -> serde_json::Value {
+fn entity_enrichment_json(eid: &str, ent: &cadastrum_core::EntityRow, entity_services: &HashMap<&str, Vec<&str>>) -> serde_json::Value {
     serde_json::json!({
         "entity_id": eid,
         "name": ent.name,

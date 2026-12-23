@@ -156,7 +156,14 @@ const FOREMAN: &[(&str, &str)] = &[("host", "host"), ("compute_resource", "hyper
 /// Returns `None` if no mapping exists.
 pub fn builtin_class(source_type: &str, class: &str) -> Option<&'static str> {
     let table = class_table(source_type);
-    let lower = class.trim().to_lowercase();
+    let trimmed = class.trim();
+    let owned;
+    let lower = if trimmed.bytes().all(|b| !b.is_ascii_uppercase() && b.is_ascii()) {
+        trimmed
+    } else {
+        owned = trimmed.to_lowercase();
+        owned.as_str()
+    };
     table.iter().find(|(src, _)| *src == lower).map(|(_, canonical)| *canonical).or_else(|| CI_CLASSES.iter().find(|c| **c == lower).copied())
 }
 

@@ -5,13 +5,13 @@
 //! organizational paths, desired-vs-actual drift calculation, duplicate-IP
 //! detection, and fail-closed blast-radius guards.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::classes::{IDENTITY_KINDS, builtin_class};
+use crate::classes::builtin_class;
 use crate::model::{BlastGuards, ReconcileModel};
 use crate::records::{EntityRecord, EntityState, Import, ServiceRecord};
 
@@ -309,17 +309,24 @@ pub fn merge(
     let mut quality_issues: Vec<QualityIssue> = Vec::new();
 
     // 1. Collect entity records & filter placeholder aliases.
-    let mut recs: Vec<Rec<'_>> = Vec::new();
+    let total_entities: usize = ordered.iter().map(|s| s.import.entities.len()).sum();
+    let mut recs: Vec<Rec<'_>> = Vec::with_capacity(total_entities);
+    let mut has_ref_aliases = false;
     for s in &ordered {
+        let s_rank = rank(s.name);
         let r = report.entry(s.name.to_owned()).or_default();
         r.records = s.import.entities.len() as i64;
-        let mut by_entity: HashMap<&str, Vec<(String, &str)>> = HashMap::new();
+        let mut by_entity: HashMap<&str, Vec<(String, &str)>> = HashMap::with_capacity(s.import.entities.len());
         let mut placeholders = BTreeSet::new();
         for a in &s.import.aliases {
-            let norm = a.alias.trim().to_lowercase();
-            if model.is_placeholder(&norm) {
+            let trimmed = a.alias.trim();
+            let norm = if trimmed.bytes().all(|b| !b.is_ascii_uppercase() && b.is_ascii()) { trimmed.to_owned() } else { trimmed.to_lowercase() };
+            if model.is_placeholder_normalized(&norm) {
                 placeholders.insert(norm);
                 continue;
+            }
+            if a.kind == "ref" {
+                has_ref_aliases = true;
             }
             by_entity.entry(a.entity_id.as_str()).or_default().push((norm, a.kind.as_str()));
         }
@@ -334,17 +341,20 @@ pub fn merge(
         r.placeholders = placeholders.into_iter().collect();
         for entity in &s.import.entities {
             let aliases = by_entity.remove(entity.id.as_str()).unwrap_or_default();
-            recs.push(Rec { rank: rank(s.name), source: s.name, kind: s.kind, entity, aliases });
+            recs.push(Rec { rank: s_rank, source: s.name, kind: s.kind, entity, aliases });
         }
     }
 
     // 2. Transitive Union-Find over configured identity keys.
     let mut uf = UnionFind::new(recs.len());
-    let mut keys: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
-    let mut ids: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut keys: HashMap<(&str, &str), Vec<usize>> = HashMap::with_capacity(recs.len() * 2);
+    let merge_refs = has_ref_aliases && model.merge.contains("ref");
+    let mut ids: HashMap<String, Vec<usize>> = if merge_refs { HashMap::with_capacity(recs.len() * 2) } else { HashMap::new() };
     for (i, r) in recs.iter().enumerate() {
-        ids.entry(r.entity.id.to_lowercase()).or_default().push(i);
-        ids.entry(qualified(r.source, &r.entity.id).to_lowercase()).or_default().push(i);
+        if merge_refs {
+            ids.entry(r.entity.id.to_lowercase()).or_default().push(i);
+            ids.entry(qualified(r.source, &r.entity.id).to_lowercase()).or_default().push(i);
+        }
         for (alias, kind) in &r.aliases {
             if *kind != "ref" && model.merge.contains(*kind) {
                 keys.entry((*kind, alias.as_str())).or_default().push(i);
@@ -354,46 +364,76 @@ pub fn merge(
 
     let mut ambiguous: BTreeSet<usize> = BTreeSet::new();
     for members in keys.values() {
-        let member_sources: BTreeSet<&str> = members.iter().map(|i| recs[*i].source).collect();
-        for s in &member_sources {
-            let mine: Vec<usize> = members.iter().copied().filter(|i| recs[*i].source == *s).collect();
+        if members.len() <= 1 {
+            continue;
+        }
+        if members.len() == 2 {
+            let (a, b) = (members[0], members[1]);
+            if recs[a].source == recs[b].source {
+                ambiguous.insert(a);
+                ambiguous.insert(b);
+            } else {
+                uf.union(a, b);
+            }
+            continue;
+        }
+        let mut by_src: HashMap<&str, Vec<usize>> = HashMap::new();
+        for &i in members {
+            by_src.entry(recs[i].source).or_default().push(i);
+        }
+        for mine in by_src.values() {
             if mine.len() > 1 {
-                ambiguous.extend(mine);
+                ambiguous.extend(mine.iter().copied());
             }
         }
-        if member_sources.len() > 1 {
+        if by_src.len() > 1 {
             for w in members.windows(2) {
                 uf.union(w[0], w[1]);
             }
         }
     }
-    if model.merge.contains("ref") {
+    if merge_refs {
         for i in 0..recs.len() {
-            let refs: Vec<String> = recs[i].aliases.iter().filter(|(_, k)| *k == "ref").map(|(a, _)| a.clone()).collect();
-            for v in refs {
-                for j in ids.get(&v).cloned().unwrap_or_default() {
-                    if recs[j].source != recs[i].source {
-                        uf.union(i, j);
+            let src_i = recs[i].source;
+            for (v, k) in &recs[i].aliases {
+                if *k == "ref"
+                    && let Some(targets) = ids.get(v)
+                {
+                    for &j in targets {
+                        if recs[j].source != src_i {
+                            uf.union(i, j);
+                        }
                     }
                 }
             }
         }
     }
 
-    let mut components: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut components: HashMap<usize, Vec<usize>> = HashMap::with_capacity(recs.len());
     for i in 0..recs.len() {
         components.entry(uf.find(i)).or_default().push(i);
     }
 
     // Never merge two records from the same source into one canonical entity.
-    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut groups: Vec<Vec<usize>> = Vec::with_capacity(components.len());
     for members in components.into_values() {
-        let mut seen = BTreeSet::new();
-        if members.iter().all(|i| seen.insert(recs[*i].source)) {
+        if members.len() == 1 {
             groups.push(members);
+        } else if members.len() == 2 {
+            if recs[members[0]].source != recs[members[1]].source {
+                groups.push(members);
+            } else {
+                ambiguous.extend(members.iter().copied());
+                groups.extend(members.into_iter().map(|i| vec![i]));
+            }
         } else {
-            ambiguous.extend(members.iter().copied());
-            groups.extend(members.into_iter().map(|i| vec![i]));
+            let mut seen = HashSet::with_capacity(members.len());
+            if members.iter().all(|i| seen.insert(recs[*i].source)) {
+                groups.push(members);
+            } else {
+                ambiguous.extend(members.iter().copied());
+                groups.extend(members.into_iter().map(|i| vec![i]));
+            }
         }
     }
 
@@ -415,32 +455,39 @@ pub fn merge(
         }
     }
     for g in &mut groups {
-        g.sort_by_key(|i| (recs[*i].rank, recs[*i].source, &recs[*i].entity.id));
+        if g.len() > 1 {
+            g.sort_by_key(|i| (recs[*i].rank, recs[*i].source, &recs[*i].entity.id));
+        }
     }
     groups.sort_by_key(|g| (recs[g[0]].rank, recs[g[0]].source, &recs[g[0]].entity.id));
 
     // 3. Stable canonical entity IDs.
-    let mut winner: HashMap<&str, (usize, (usize, &str, &str))> = HashMap::new();
-    for (n, g) in groups.iter().enumerate() {
-        for i in g {
-            let r = &recs[*i];
-            if let Some(old) = prior.get(&(r.source.to_owned(), r.entity.id.clone())) {
-                let key = (r.rank, r.source, r.entity.id.as_str());
-                let entry = winner.entry(old.as_str()).or_insert((n, key));
-                if key < entry.1 {
-                    *entry = (n, key);
+    let prior_ref: HashMap<(&str, &str), &str> =
+        if prior.is_empty() { HashMap::new() } else { prior.iter().map(|((s, r), id)| ((s.as_str(), r.as_str()), id.as_str())).collect() };
+    let mut winner: HashMap<&str, (usize, (usize, &str, &str))> = HashMap::with_capacity(prior_ref.len().min(groups.len()));
+    if !prior_ref.is_empty() {
+        for (n, g) in groups.iter().enumerate() {
+            for i in g {
+                let r = &recs[*i];
+                if let Some(&old) = prior_ref.get(&(r.source, r.entity.id.as_str())) {
+                    let key = (r.rank, r.source, r.entity.id.as_str());
+                    let entry = winner.entry(old).or_insert((n, key));
+                    if key < entry.1 {
+                        *entry = (n, key);
+                    }
                 }
             }
         }
     }
-    let mut kept: BTreeMap<usize, (&(usize, &str, &str), &str)> = BTreeMap::new();
+    let mut kept: HashMap<usize, (&(usize, &str, &str), &str)> = HashMap::with_capacity(winner.len());
     for (old, (n, key)) in &winner {
         let entry = kept.entry(*n).or_insert((key, old));
         if *key < *entry.0 {
             *entry = (key, old);
         }
     }
-    let mut used: BTreeSet<String> = kept.values().map(|(_, id)| (*id).to_owned()).collect();
+    let mut used: HashSet<String> = kept.values().map(|(_, id)| (*id).to_owned()).collect();
+    used.reserve(groups.len());
     let mut entity_ids: Vec<String> = Vec::with_capacity(groups.len());
     for (n, g) in groups.iter().enumerate() {
         let id = match kept.get(&n) {
@@ -464,8 +511,9 @@ pub fn merge(
     // 4. Attribute precedence, provenance, class mapping, and desired-vs-actual drift.
     let mut rows = SnapshotRows::default();
     let mut records = Vec::with_capacity(recs.len());
-    let mut record_entity: HashMap<(&str, &str), &str> = HashMap::new();
+    let mut record_entity: HashMap<(&str, &str), &str> = HashMap::with_capacity(recs.len());
     let mut unmapped: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let has_attr_overrides = !model.attributes.is_empty();
 
     for (g, id) in groups.iter().zip(&entity_ids) {
         let members: Vec<&Rec<'_>> = g.iter().map(|i| &recs[*i]).collect();
@@ -478,26 +526,39 @@ pub fn merge(
             }
         };
 
-        let class_of = |m: &Rec<'_>| -> Option<String> {
-            let class = m.entity.class.as_deref()?;
-            let mapped = model.classes.get(m.source).and_then(|t| t.get(class)).map(String::as_str).or_else(|| builtin_class(m.kind, class));
-            Some(mapped.unwrap_or("other").to_owned())
+        // Resolve canonical class once per member (and record unmapped classes in the same pass).
+        let member_classes: Vec<Option<&str>> = members
+            .iter()
+            .map(|m| {
+                let class = m.entity.class.as_deref()?;
+                let mapped = model.classes.get(m.source).and_then(|t| t.get(class)).map(String::as_str).or_else(|| builtin_class(m.kind, class));
+                if mapped.is_none() {
+                    unmapped.entry(m.source).or_default().insert(class.to_owned());
+                }
+                Some(mapped.unwrap_or("other"))
+            })
+            .collect();
+
+        let (name, name_src) = if has_attr_overrides {
+            pick_str("name", &|m| Some(m.entity.name.clone())).unwrap_or_else(|| (members[0].entity.name.clone(), members[0].source.to_owned()))
+        } else {
+            (members[0].entity.name.clone(), members[0].source.to_owned())
         };
-
-        for m in &members {
-            if let Some(class) = m.entity.class.as_deref()
-                && model.classes.get(m.source).and_then(|t| t.get(class)).is_none()
-                && builtin_class(m.kind, class).is_none()
-            {
-                unmapped.entry(m.source).or_default().insert(class.to_owned());
-            }
-        }
-
-        let (name, name_src) =
-            pick_str("name", &|m| Some(m.entity.name.clone())).unwrap_or_else(|| (members[0].entity.name.clone(), members[0].source.to_owned()));
         provenance.insert("name".into(), name_src);
 
-        let (class, class_src) = pick_str("class", &class_of).unwrap_or_else(|| ("other".to_owned(), members[0].source.to_owned()));
+        let (class, class_src) = match model.attributes.get("class") {
+            Some(allowed) => allowed
+                .iter()
+                .find_map(|s| {
+                    members.iter().zip(&member_classes).find(|(m, _)| m.source == s).and_then(|(m, cls)| cls.map(|c| (c.to_owned(), m.source.to_owned())))
+                })
+                .unwrap_or_else(|| ("other".to_owned(), members[0].source.to_owned())),
+            None => members
+                .iter()
+                .zip(&member_classes)
+                .find_map(|(m, cls)| cls.map(|c| (c.to_owned(), m.source.to_owned())))
+                .unwrap_or_else(|| ("other".to_owned(), members[0].source.to_owned())),
+        };
         provenance.insert("class".into(), class_src);
 
         let source_type = pick_str("type", &|m| m.entity.r#type.clone().or_else(|| m.entity.class.clone())).map(|(v, src)| {
@@ -527,12 +588,24 @@ pub fn merge(
         })
         .unwrap_or_default();
 
-        let attr_names: BTreeSet<&String> = members.iter().flat_map(|m| m.entity.attrs.keys()).collect();
         let mut attrs = BTreeMap::new();
-        for a in attr_names {
-            if let Some((v, src)) = pick_str(&format!("attr.{a}"), &|m| m.entity.attrs.get(a).cloned()) {
-                attrs.insert(a.clone(), v);
-                provenance.insert(format!("attr.{a}"), src);
+        if !has_attr_overrides {
+            for m in &members {
+                for (k, v) in &m.entity.attrs {
+                    if !attrs.contains_key(k) {
+                        attrs.insert(k.clone(), v.clone());
+                        provenance.insert(format!("attr.{k}"), m.source.to_owned());
+                    }
+                }
+            }
+        } else {
+            let attr_names: BTreeSet<&String> = members.iter().flat_map(|m| m.entity.attrs.keys()).collect();
+            for a in attr_names {
+                let prov_key = format!("attr.{a}");
+                if let Some((v, src)) = pick_str(&prov_key, &|m| m.entity.attrs.get(a).cloned()) {
+                    attrs.insert(a.clone(), v);
+                    provenance.insert(prov_key, src);
+                }
             }
         }
 
@@ -565,8 +638,7 @@ pub fn merge(
 
             for (alias, kind) in &m.aliases {
                 let entry = rows.aliases.entry((alias.clone(), id.clone())).or_insert_with(|| (*kind).to_owned());
-                let pos = |k: &str| IDENTITY_KINDS.iter().position(|x| *x == k);
-                if pos(kind) < pos(entry) {
+                if identity_kind_pos(kind) < identity_kind_pos(entry) {
                     *entry = (*kind).to_owned();
                 }
             }
@@ -609,22 +681,22 @@ pub fn merge(
         report.entry(src.to_owned()).or_default().unmapped_classes = classes.into_iter().collect();
     }
 
-    // Detect duplicate IPs across distinct present entities.
-    let mut ip_owners: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    // Detect duplicate IPs across distinct present entities (deterministic order by IP).
+    let mut ip_owners: HashMap<&str, BTreeSet<&str>> = HashMap::new();
     for ((alias, entity_id), kind) in &rows.aliases {
         if kind == "ip" && rows.entities.get(entity_id).is_some_and(|e| e.state == EntityState::Present) {
             ip_owners.entry(alias.as_str()).or_default().insert(entity_id.as_str());
         }
     }
-    for (ip, owners) in ip_owners {
-        if owners.len() > 1 {
-            quality_issues.push(QualityIssue {
-                source: "reconciler".into(),
-                kind: QualityIssueKind::DuplicateIp,
-                entity_id: None,
-                detail: serde_json::json!({ "ip": ip, "entities": owners }),
-            });
-        }
+    let mut dup_ips: Vec<(&str, BTreeSet<&str>)> = ip_owners.into_iter().filter(|(_, owners)| owners.len() > 1).collect();
+    dup_ips.sort_by_key(|(ip, _)| *ip);
+    for (ip, owners) in dup_ips {
+        quality_issues.push(QualityIssue {
+            source: "reconciler".into(),
+            kind: QualityIssueKind::DuplicateIp,
+            entity_id: None,
+            detail: serde_json::json!({ "ip": ip, "entities": owners }),
+        });
     }
 
     // 5. Merge services by itsm_ref, else case-insensitive name.
@@ -795,6 +867,18 @@ pub fn merge(
 
     rows.quality_issues = quality_issues;
     Ok(MergedSnapshot { rows, records, report })
+}
+
+fn identity_kind_pos(k: &str) -> Option<usize> {
+    match k {
+        "fqdn" => Some(0),
+        "host" => Some(1),
+        "ip" => Some(2),
+        "serial" => Some(3),
+        "vm-uuid" => Some(4),
+        "ref" => Some(5),
+        _ => None,
+    }
 }
 
 fn collect_json_drift(prefix: &str, desired: &serde_json::Value, actual: &serde_json::Value, out: &mut Vec<(String, serde_json::Value, serde_json::Value)>) {

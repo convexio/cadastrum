@@ -16,9 +16,10 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use cadastrum_core::{BlastGuards, CadastrumConfig, Import, SourceKind, TopologyGraph};
+use bytes::Bytes;
+use cadastrum_core::{BlastGuards, CadastrumConfig, Import, SourceKind};
 use cadastrum_enrich::{compile_bundle, push_oci_bundle, write_atomic};
-use cadastrum_store::{EntityFilter, ImportOutcome, MergeOutcome, Store};
+use cadastrum_store::{CachedArtifact, EntityFilter, ImportOutcome, MergeOutcome, Store, export_hosts_from_cached, query_targets_from_cached};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
 use jiff::Timestamp;
@@ -265,13 +266,25 @@ fn json_etag_response(headers: &HeaderMap, payload: &impl serde::Serialize) -> R
     };
     let digest = hex::encode(sha2::Sha256::digest(&bytes));
     let etag = format!("\"{digest}\"");
-    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
+    let artifact = CachedArtifact { etag, content_type: "application/json; charset=utf-8".into(), sha256: None, bytes: Bytes::from(bytes) };
+    artifact_etag_response(headers, &artifact)
+}
+
+fn artifact_etag_response(headers: &HeaderMap, artifact: &CachedArtifact) -> Response {
+    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(artifact.etag.as_str()) {
         return StatusCode::NOT_MODIFIED.into_response();
     }
-    let mut resp = (StatusCode::OK, bytes).into_response();
-    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
-    if let Ok(et) = HeaderValue::from_str(&etag) {
+    let mut resp = (StatusCode::OK, artifact.bytes.clone()).into_response();
+    if let Ok(ct) = HeaderValue::from_str(&artifact.content_type) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
+    }
+    if let Ok(et) = HeaderValue::from_str(&artifact.etag) {
         resp.headers_mut().insert(header::ETAG, et);
+    }
+    if let Some(sha) = &artifact.sha256
+        && let Ok(hv) = HeaderValue::from_str(sha)
+    {
+        resp.headers_mut().insert(header::HeaderName::from_static("x-cadastrum-sha256"), hv);
     }
     resp
 }
@@ -288,9 +301,14 @@ pub async fn export_hosts(State(state): State<AppState>, headers: HeaderMap, Que
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
         return r;
     }
-    let classes: Vec<String> = q.class.as_deref().map(|s| s.split(',').map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect()).unwrap_or_default();
-    match state.store.export_hosts(&classes).await {
-        Ok(rows) => {
+    let mut classes: Vec<String> =
+        q.class.as_deref().map(|s| s.split(',').map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect()).unwrap_or_default();
+    classes.sort();
+    classes.dedup();
+    let cache_key = classes.join(",");
+    match state.store.active_snapshot_cached().await {
+        Ok(Some(cached)) => match cached.get_or_try_artifact("hosts", &cache_key, || {
+            let rows = export_hosts_from_cached(&cached, &classes);
             let out: Vec<HostExportDto> = rows
                 .into_iter()
                 .map(|r| HostExportDto {
@@ -305,8 +323,19 @@ pub async fn export_hosts(State(state): State<AppState>, headers: HeaderMap, Que
                     labels: r.labels,
                 })
                 .collect();
-            json_etag_response(&headers, &out)
-        }
+            let bytes = serde_json::to_vec(&out)?;
+            let digest = hex::encode(sha2::Sha256::digest(&bytes));
+            Ok::<_, serde_json::Error>(CachedArtifact {
+                etag: format!("\"{digest}\""),
+                content_type: "application/json; charset=utf-8".into(),
+                sha256: None,
+                bytes: Bytes::from(bytes),
+            })
+        }) {
+            Ok(artifact) => artifact_etag_response(&headers, &artifact),
+            Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Serialization Error", e.to_string()),
+        },
+        Ok(None) => json_etag_response(&headers, &Vec::<HostExportDto>::new()),
         Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
     }
 }
@@ -330,57 +359,67 @@ pub async fn export_excubio_snapshot(State(state): State<AppState>, headers: Hea
     }
     let want_zstd = q.format.as_deref() == Some("ndjson.zst")
         || headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("application/x-ndjson+zstd"));
-    match state.store.load_active_snapshot().await {
-        Ok(Some((meta, snap))) => {
-            let etag = format!("\"snap-{}-{}\"", meta.number, if want_zstd { "zst" } else { "json" });
+    let fmt_key = if want_zstd { "zst" } else { "json" };
+
+    // Fast-path ETag check using only the active snapshot sequence number (no blob read or decode).
+    match state.store.active_snapshot_number().await {
+        Ok(Some(num)) => {
+            let etag = format!("\"snap-{num}-{fmt_key}\"");
             if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
                 return StatusCode::NOT_MODIFIED.into_response();
             }
-            if want_zstd {
-                let mut lines = Vec::new();
-                for (id, e) in &snap.rows.entities {
-                    if let Ok(line) = serde_json::to_string(&serde_json::json!({ "k": "entity", "id": id, "v": e })) {
-                        lines.push(line);
+        }
+        Ok(None) => return problem(StatusCode::NOT_FOUND, "No Active Snapshot", "no catalog snapshot has been activated yet"),
+        Err(e) => return problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
+    }
+
+    match state.store.active_snapshot_cached().await {
+        Ok(Some(cached)) => {
+            let etag = format!("\"snap-{}-{fmt_key}\"", cached.meta.number);
+            let built = cached.get_or_try_artifact("excubio", fmt_key, || -> Result<CachedArtifact, String> {
+                let snap = &cached.snapshot;
+                if want_zstd {
+                    let mut buf = Vec::with_capacity(snap.rows.entities.len() * 256);
+                    for (id, e) in &snap.rows.entities {
+                        if serde_json::to_writer(&mut buf, &serde_json::json!({ "k": "entity", "id": id, "v": e })).is_ok() {
+                            buf.push(b'\n');
+                        }
                     }
-                }
-                for ((alias, eid), kind) in &snap.rows.aliases {
-                    if let Ok(line) = serde_json::to_string(&serde_json::json!({ "k": "alias", "entity_id": eid, "alias": alias, "kind": kind })) {
-                        lines.push(line);
+                    for ((alias, eid), kind) in &snap.rows.aliases {
+                        if serde_json::to_writer(&mut buf, &serde_json::json!({ "k": "alias", "entity_id": eid, "alias": alias, "kind": kind })).is_ok() {
+                            buf.push(b'\n');
+                        }
                     }
-                }
-                for edge in &snap.rows.edges {
-                    if let Ok(line) = serde_json::to_string(&serde_json::json!({ "k": "edge", "v": edge })) {
-                        lines.push(line);
+                    for edge in &snap.rows.edges {
+                        if serde_json::to_writer(&mut buf, &serde_json::json!({ "k": "edge", "v": edge })).is_ok() {
+                            buf.push(b'\n');
+                        }
                     }
-                }
-                for (id, svc) in &snap.rows.services {
-                    if let Ok(line) = serde_json::to_string(&serde_json::json!({ "k": "service", "id": id, "v": svc })) {
-                        lines.push(line);
+                    for (id, svc) in &snap.rows.services {
+                        if serde_json::to_writer(&mut buf, &serde_json::json!({ "k": "service", "id": id, "v": svc })).is_ok() {
+                            buf.push(b'\n');
+                        }
                     }
+                    if buf.ends_with(b"\n") {
+                        buf.pop();
+                    }
+                    let compressed = zstd::bulk::compress(&buf, 3).map_err(|e| e.to_string())?;
+                    Ok(CachedArtifact { etag: etag.clone(), content_type: "application/x-ndjson+zstd".into(), sha256: None, bytes: Bytes::from(compressed) })
+                } else {
+                    let payload = serde_json::json!({
+                        "snapshot": &cached.meta,
+                        "rows": &snap.rows,
+                        "records": &snap.records,
+                        "report": &snap.report,
+                    });
+                    let bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+                    Ok(CachedArtifact { etag: etag.clone(), content_type: "application/json; charset=utf-8".into(), sha256: None, bytes: Bytes::from(bytes) })
                 }
-                let ndjson = lines.join("\n");
-                let compressed = match zstd::bulk::compress(ndjson.as_bytes(), 3) {
-                    Ok(c) => c,
-                    Err(e) => return problem(StatusCode::INTERNAL_SERVER_ERROR, "Compression Error", e.to_string()),
-                };
-                let mut resp = (StatusCode::OK, compressed).into_response();
-                resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-ndjson+zstd"));
-                if let Ok(et) = HeaderValue::from_str(&etag) {
-                    resp.headers_mut().insert(header::ETAG, et);
-                }
-                return resp;
-            }
-            let payload = serde_json::json!({
-                "snapshot": meta,
-                "rows": snap.rows,
-                "records": snap.records,
-                "report": snap.report,
             });
-            let mut resp = Json(payload).into_response();
-            if let Ok(et) = HeaderValue::from_str(&etag) {
-                resp.headers_mut().insert(header::ETAG, et);
+            match built {
+                Ok(artifact) => artifact_etag_response(&headers, &artifact),
+                Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Export Error", e),
             }
-            resp
         }
         Ok(None) => problem(StatusCode::NOT_FOUND, "No Active Snapshot", "no catalog snapshot has been activated yet"),
         Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
@@ -551,10 +590,9 @@ pub async fn get_entity_blast_radius(
         return r;
     }
     let depth = q.max_depth.unwrap_or(4).clamp(1, 10);
-    match state.store.load_active_snapshot().await {
-        Ok(Some((_, snap))) => {
-            let g = TopologyGraph::from_snapshot(&snap.rows);
-            let br = g.blast_radius(&id, depth);
+    match state.store.active_snapshot_cached().await {
+        Ok(Some(cached)) => {
+            let br = cached.graph().blast_radius(&id, depth);
             Json(BlastRadiusDto {
                 root_entity_id: br.root_entity_id,
                 affected_entities: br.affected_entities,
@@ -588,13 +626,13 @@ pub async fn get_entity_subgraph(State(state): State<AppState>, headers: HeaderM
         return r;
     }
     let depth = q.depth.or(q.max_depth).unwrap_or(2).clamp(1, 4);
-    match state.store.load_active_snapshot().await {
-        Ok(Some((_, snap))) => {
+    match state.store.active_snapshot_cached().await {
+        Ok(Some(cached)) => {
+            let snap = &cached.snapshot;
             if !snap.rows.entities.contains_key(&id) {
                 return problem(StatusCode::NOT_FOUND, "Not Found", format!("entity '{id}' not found"));
             }
-            let g = TopologyGraph::from_snapshot(&snap.rows);
-            let sg = g.subgraph(&id, depth, 120);
+            let sg = cached.graph().subgraph(&id, depth, 120);
             let node_ids: std::collections::BTreeSet<&str> = sg.nodes.iter().map(|n| n.entity_id.as_str()).collect();
             let nodes: Vec<SubgraphNodeDto> = sg
                 .nodes
@@ -623,13 +661,23 @@ pub async fn get_entity_subgraph(State(state): State<AppState>, headers: HeaderM
                     }
                 })
                 .collect();
-            let edges: Vec<EdgeDto> = snap
-                .rows
-                .edges
-                .iter()
-                .filter(|e| node_ids.contains(e.from_id.as_str()) && node_ids.contains(e.to_id.as_str()))
-                .map(|e| EdgeDto { from_id: e.from_id.clone(), to_id: e.to_id.clone(), kind: e.kind.clone(), source: e.source.clone(), attrs: e.attrs.clone() })
-                .collect();
+            let edges_by_from = cached.edges_by_from();
+            let mut edges = Vec::new();
+            for from_id in &node_ids {
+                if let Some(out_edges) = edges_by_from.get(*from_id) {
+                    for e in out_edges {
+                        if node_ids.contains(e.to_id.as_str()) {
+                            edges.push(EdgeDto {
+                                from_id: e.from_id.clone(),
+                                to_id: e.to_id.clone(),
+                                kind: e.kind.clone(),
+                                source: e.source.clone(),
+                                attrs: e.attrs.clone(),
+                            });
+                        }
+                    }
+                }
+            }
             Json(SubgraphDto { root_entity_id: sg.root_entity_id, depth: sg.depth, nodes, edges, truncated: sg.truncated }).into_response()
         }
         Ok(None) => problem(StatusCode::NOT_FOUND, "No Active Snapshot", "no catalog snapshot has been activated yet"),
@@ -644,10 +692,10 @@ pub async fn post_probable_causes(State(state): State<AppState>, headers: Header
         return r;
     }
     let depth = req.max_depth.unwrap_or(4).clamp(1, 10);
-    match state.store.load_active_snapshot().await {
-        Ok(Some((_, snap))) => {
-            let g = TopologyGraph::from_snapshot(&snap.rows);
-            let out: Vec<ProbableCauseDto> = g
+    match state.store.active_snapshot_cached().await {
+        Ok(Some(cached)) => {
+            let out: Vec<ProbableCauseDto> = cached
+                .graph()
                 .probable_root_causes(&req.entity_ids, depth)
                 .into_iter()
                 .map(|c| ProbableCauseDto { entity_id: c.entity_id, covered_entities: c.covered_entities, max_distance: c.max_distance })
@@ -708,12 +756,24 @@ pub async fn get_targets(State(state): State<AppState>, headers: HeaderMap, Axum
     let Some(view) = state.config.target_views.iter().find(|v| v.name == name) else {
         return problem(StatusCode::NOT_FOUND, "Target View Not Found", format!("unknown target view '{name}'"));
     };
-    match state.store.query_targets(view).await {
-        Ok(rows) => {
+    match state.store.active_snapshot_cached().await {
+        Ok(Some(cached)) => match cached.get_or_try_artifact("targets", &view.name, || {
+            let rows = query_targets_from_cached(&cached, view);
             let out: Vec<TargetDto> =
                 rows.into_iter().map(|t| TargetDto { key: t.key, address: t.address, name: t.name, entity_id: t.entity_id, attrs: t.attrs }).collect();
-            json_etag_response(&headers, &out)
-        }
+            let bytes = serde_json::to_vec(&out)?;
+            let digest = hex::encode(sha2::Sha256::digest(&bytes));
+            Ok::<_, serde_json::Error>(CachedArtifact {
+                etag: format!("\"{digest}\""),
+                content_type: "application/json; charset=utf-8".into(),
+                sha256: None,
+                bytes: Bytes::from(bytes),
+            })
+        }) {
+            Ok(artifact) => artifact_etag_response(&headers, &artifact),
+            Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Serialization Error", e.to_string()),
+        },
+        Ok(None) => json_etag_response(&headers, &Vec::<TargetDto>::new()),
         Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Store Error", e.to_string()),
     }
 }
@@ -727,30 +787,24 @@ pub async fn get_enrichment_bundle(State(state): State<AppState>, headers: Heade
     let Some(cfg) = state.config.enrichment.iter().find(|b| b.name == name) else {
         return problem(StatusCode::NOT_FOUND, "Bundle Not Found", format!("unknown enrichment bundle '{name}'"));
     };
-    let Ok(Some((meta, snap))) = state.store.load_active_snapshot().await else {
+    let Ok(Some(cached)) = state.store.active_snapshot_cached().await else {
         return problem(StatusCode::NOT_FOUND, "No Active Snapshot", "no catalog snapshot has been activated yet");
     };
-    let generated_at = meta.activated_at.parse::<Timestamp>().unwrap_or_else(|_| Timestamp::now());
-    let expires = generated_at + jiff::SignedDuration::from_secs(cfg.ttl_seconds as i64);
-    let bundle = match compile_bundle(cfg, meta.number, &snap, &generated_at.to_string(), &expires.to_string()) {
-        Ok(b) => b,
+    let artifact = match cached.get_or_try_artifact("enrichment", &cfg.name, || {
+        let generated_at = cached.meta.activated_at.parse::<Timestamp>().unwrap_or_else(|_| Timestamp::now());
+        let expires = generated_at + jiff::SignedDuration::from_secs(cfg.ttl_seconds as i64);
+        let bundle = compile_bundle(cfg, cached.meta.number, &cached.snapshot, &generated_at.to_string(), &expires.to_string())?;
+        Ok::<_, cadastrum_enrich::EnrichError>(CachedArtifact {
+            etag: format!("\"{}\"", bundle.sha256),
+            content_type: bundle.content_type,
+            sha256: Some(bundle.sha256),
+            bytes: Bytes::from(bundle.bytes),
+        })
+    }) {
+        Ok(a) => a,
         Err(e) => return problem(StatusCode::PRECONDITION_FAILED, "Enrichment Gate Failed", e.to_string()),
     };
-    let etag = format!("\"{}\"", bundle.sha256);
-    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
-        return StatusCode::NOT_MODIFIED.into_response();
-    }
-    let mut resp = (StatusCode::OK, bundle.bytes).into_response();
-    if let Ok(ct) = HeaderValue::from_str(&bundle.content_type) {
-        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
-    }
-    if let Ok(et) = HeaderValue::from_str(&etag) {
-        resp.headers_mut().insert(header::ETAG, et);
-    }
-    if let Ok(sha) = HeaderValue::from_str(&bundle.sha256) {
-        resp.headers_mut().insert(header::HeaderName::from_static("x-cadastrum-sha256"), sha);
-    }
-    resp
+    artifact_etag_response(&headers, &artifact)
 }
 
 /// List desired-vs-actual configuration drifts in the active snapshot.
@@ -968,14 +1022,15 @@ pub async fn reconcile_and_publish(state: &AppState) -> Result<MergeOutcome, Str
             state.metrics.snapshots_activated_total.inc();
             state.metrics.active_snapshot_number.set(*number);
             state.metrics.active_entities.set(*entity_count as i64);
-            if let Ok(Some((meta, snap))) = state.store.load_active_snapshot().await {
+            if let Ok(Some(cached)) = state.store.active_snapshot_cached().await {
+                let snap = &cached.snapshot;
                 state.metrics.active_drifts.set(snap.rows.drifts.len() as i64);
                 state.metrics.active_quality_issues.set(snap.rows.quality_issues.len() as i64);
-                let generated_at = meta.activated_at.parse::<Timestamp>().unwrap_or_else(|_| Timestamp::now());
+                let generated_at = cached.meta.activated_at.parse::<Timestamp>().unwrap_or_else(|_| Timestamp::now());
                 for bundle_cfg in &state.config.enrichment {
                     if bundle_cfg.output_path.is_some() || bundle_cfg.oci_target.is_some() {
                         let exp = generated_at + jiff::SignedDuration::from_secs(bundle_cfg.ttl_seconds as i64);
-                        match compile_bundle(bundle_cfg, *number, &snap, &generated_at.to_string(), &exp.to_string()) {
+                        match compile_bundle(bundle_cfg, *number, snap, &generated_at.to_string(), &exp.to_string()) {
                             Ok(compiled) => {
                                 if let Some(path) = &bundle_cfg.output_path
                                     && let Err(err) = write_atomic(&compiled, Path::new(path))
@@ -988,6 +1043,16 @@ pub async fn reconcile_and_publish(state: &AppState) -> Result<MergeOutcome, Str
                                         tracing::warn!(bundle = %bundle_cfg.name, target = %oci_target, error = %err, "failed to push OCI enrichment bundle");
                                     }
                                 }
+                                cached.insert_artifact(
+                                    "enrichment",
+                                    &bundle_cfg.name,
+                                    Arc::new(CachedArtifact {
+                                        etag: format!("\"{}\"", compiled.sha256),
+                                        content_type: compiled.content_type,
+                                        sha256: Some(compiled.sha256),
+                                        bytes: Bytes::from(compiled.bytes),
+                                    }),
+                                );
                             }
                             Err(err) => {
                                 tracing::warn!(bundle = %bundle_cfg.name, error = %err, "skipped enrichment bundle publication");

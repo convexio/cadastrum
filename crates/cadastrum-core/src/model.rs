@@ -50,7 +50,17 @@ impl Default for ReconcileModel {
 impl ReconcileModel {
     /// Returns true if `value` is a placeholder and must never identify or alias an entity.
     pub fn is_placeholder(&self, value: &str) -> bool {
-        self.placeholders.contains(&value.trim().to_lowercase())
+        let trimmed = value.trim();
+        if trimmed.bytes().all(|b| !b.is_ascii_uppercase() && b.is_ascii()) {
+            self.placeholders.contains(trimmed)
+        } else {
+            self.placeholders.contains(&trimmed.to_lowercase())
+        }
+    }
+
+    /// Fast-path placeholder check for an already trimmed, lower-cased string.
+    pub fn is_placeholder_normalized(&self, normalized: &str) -> bool {
+        self.placeholders.contains(normalized)
     }
 
     /// Extends built-in placeholders with additional trimmed, lower-cased entries.

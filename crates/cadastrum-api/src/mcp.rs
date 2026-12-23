@@ -3,7 +3,8 @@
 //!
 //! Strictly read-only: exposes zero mutation tools.
 
-use cadastrum_core::TopologyGraph;
+use std::collections::HashSet;
+
 use cadastrum_store::{EntityFilter, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -169,16 +170,17 @@ async fn call_tool(store: &Store, name: &str, args: &Value) -> Result<Value, Str
         }
         "resolve_ip" => {
             let ip = args.get("ip").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or("missing ip")?;
-            let Some((_, snap)) = store.load_active_snapshot().await.map_err(|e| e.to_string())? else {
+            let Some(cached) = store.active_snapshot_cached().await.map_err(|e| e.to_string())? else {
                 return Err("no active snapshot".into());
             };
-            let matches: Vec<Value> = snap
-                .rows
-                .aliases
-                .iter()
-                .filter(|((alias, _), kind)| kind.as_str() == "ip" && alias.eq_ignore_ascii_case(ip))
-                .filter_map(|((_, eid), _)| {
-                    let e = snap.rows.entities.get(eid)?;
+            let key = ip.to_ascii_lowercase();
+            let matches: Vec<Value> = cached
+                .ip_index()
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .filter_map(|eid| {
+                    let e = cached.snapshot.rows.entities.get(eid)?;
                     Some(json!({
                         "entity_id": eid,
                         "name": e.name,
@@ -210,21 +212,23 @@ async fn call_tool(store: &Store, name: &str, args: &Value) -> Result<Value, Str
         }
         "list_service_dependencies" => {
             let svc_query = args.get("service").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or("missing service")?;
-            let Some((_, snap)) = store.load_active_snapshot().await.map_err(|e| e.to_string())? else {
+            let Some(cached) = store.active_snapshot_cached().await.map_err(|e| e.to_string())? else {
                 return Err("no active snapshot".into());
             };
+            let snap = &cached.snapshot;
             let needle = svc_query.to_lowercase();
             let Some((sid, svc)) = snap.rows.services.iter().find(|(id, s)| id.to_lowercase() == needle || s.name.to_lowercase().contains(&needle)) else {
                 return Err(format!("service '{svc_query}' not found"));
             };
             let member_entities: Vec<&String> = snap.rows.entity_services.iter().filter(|(_, s)| s == sid).map(|(e, _)| e).collect();
+            let member_set: HashSet<&str> = member_entities.iter().map(|s| s.as_str()).collect();
             let child_services: Vec<&String> =
                 snap.rows.services.iter().filter(|(_, s)| s.parent_id.as_deref() == Some(sid.as_str())).map(|(id, _)| id).collect();
             let edges: Vec<Value> = snap
                 .rows
                 .edges
                 .iter()
-                .filter(|edge| member_entities.contains(&&edge.from_id) || member_entities.contains(&&edge.to_id))
+                .filter(|edge| member_set.contains(edge.from_id.as_str()) || member_set.contains(edge.to_id.as_str()))
                 .map(|edge| json!({ "from_id": edge.from_id, "to_id": edge.to_id, "kind": edge.kind, "source": edge.source }))
                 .collect();
             Ok(json!({
@@ -252,11 +256,10 @@ async fn call_tool(store: &Store, name: &str, args: &Value) -> Result<Value, Str
         "blast_radius" => {
             let eid = args.get("entity_id").and_then(Value::as_str).ok_or("missing entity_id")?;
             let depth = args.get("max_depth").and_then(Value::as_u64).unwrap_or(4).clamp(1, 10) as usize;
-            let Some((_, snap)) = store.load_active_snapshot().await.map_err(|e| e.to_string())? else {
+            let Some(cached) = store.active_snapshot_cached().await.map_err(|e| e.to_string())? else {
                 return Err("no active snapshot".into());
             };
-            let g = TopologyGraph::from_snapshot(&snap.rows);
-            Ok(serde_json::to_value(g.blast_radius(eid, depth)).map_err(|e| e.to_string())?)
+            Ok(serde_json::to_value(cached.graph().blast_radius(eid, depth)).map_err(|e| e.to_string())?)
         }
         "probable_causes" => {
             let ids: Vec<String> = args
@@ -268,11 +271,10 @@ async fn call_tool(store: &Store, name: &str, args: &Value) -> Result<Value, Str
                 .map(str::to_owned)
                 .collect();
             let depth = args.get("max_depth").and_then(Value::as_u64).unwrap_or(4).clamp(1, 10) as usize;
-            let Some((_, snap)) = store.load_active_snapshot().await.map_err(|e| e.to_string())? else {
+            let Some(cached) = store.active_snapshot_cached().await.map_err(|e| e.to_string())? else {
                 return Err("no active snapshot".into());
             };
-            let g = TopologyGraph::from_snapshot(&snap.rows);
-            Ok(serde_json::to_value(g.probable_root_causes(&ids, depth)).map_err(|e| e.to_string())?)
+            Ok(serde_json::to_value(cached.graph().probable_root_causes(&ids, depth)).map_err(|e| e.to_string())?)
         }
         "list_quality_issues" => {
             let limit = args.get("limit").and_then(Value::as_i64).unwrap_or(50).clamp(1, 100);
