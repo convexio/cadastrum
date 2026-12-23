@@ -1,0 +1,48 @@
+# SemVer release workflow for Cadastrum docs OCI image (`v*` tags and workflow_dispatch).
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override without leading v (e.g. 0.1.0)"
+        required: false
+
+concurrency:
+  group: cadastrum-semver-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-token:
+    name: Check registry token
+    runs-on: ci-kata
+    outputs:
+      ready: ${{ steps.tok.outputs.ready }}
+    steps:
+      - name: Check whether PACKAGE_TOKEN is configured
+        id: tok
+        env:
+          PACKAGE_TOKEN: ${{ secrets.PACKAGE_TOKEN }}
+        run: |
+          if [ -n "${PACKAGE_TOKEN:-}" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "PACKAGE_TOKEN not configured; skipping OCI release promotion"
+          fi
+
+  promote-release-oci:
+    name: Promote verified docs OCI image to release tag
+    needs: [check-token]
+    if: needs.check-token.outputs.ready == 'true'
+    uses: ops/ci-kit/.forgejo/workflows/promote-release.yaml@v1
+    secrets: inherit
+    with:
+      images: convexio/cadastrum-docs
+      registry_username: cadastrum-packages
+      project_label: cadastrum
+      version: ${{ inputs.version }}
+      include_paths: applications/cadastrum/deploy/release.yaml
