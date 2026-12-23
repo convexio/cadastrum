@@ -1,7 +1,7 @@
 //! Read-only LDAP / Active Directory / eDirectory connector using `ldap3`
 //! over TLS (`rustls` + `aws-lc-rs`) with RFC 4515 filter escaping.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use async_trait::async_trait;
 use cadastrum_core::{AliasRecord, EntityRecord, EntityState, Import, SourceConfig};
@@ -214,41 +214,111 @@ impl SourceConnector for LdapConnector {
         }
         let _ = search.finish().await;
 
-        // Optional nested group resolution (AD LDAP_MATCHING_RULE_IN_CHAIN or OpenLDAP groupOfNames).
+        // Optional nested group resolution: load all group entries once in a single paged search
+        // and resolve direct or transitive group memberships in memory instead of N+1 LDAP queries.
         let resolve_nested = cfg.options.get("resolve_nested_groups").and_then(serde_json::Value::as_bool).unwrap_or(false);
         let group_base_dn = opt_str(cfg, "group_base_dn");
         if resolve_nested || group_base_dn.is_some() {
             let g_base = group_base_dn.unwrap_or(base_dn);
-            for ent in &mut import.entities {
-                let Some(dn) = ent.attrs.get("ldap_dn").cloned() else { continue };
-                let g_filter = if resolve_nested { ad_nested_groups_filter(&dn) } else { group_of_names_filter(&dn) };
-                if let Ok(sr) = ldap.search(g_base, Scope::Subtree, &g_filter, vec!["cn"]).await
-                    && let Ok((entries, _)) = sr.success()
-                {
-                    let mut extra_groups: Vec<String> = ent.attrs.get("ldap_groups").map(|s| s.split(',').map(str::to_owned).collect()).unwrap_or_default();
-                    for raw in entries {
-                        let se = SearchEntry::construct(raw);
-                        if let Some(gcn) = se.attrs.get("cn").and_then(|v| v.first())
-                            && !extra_groups.contains(gcn)
-                        {
-                            extra_groups.push(gcn.clone());
-                        }
-                    }
-                    if !extra_groups.is_empty() {
-                        extra_groups.sort();
-                        if ent.grp.is_none()
-                            && let Some(pfx) = owner_group_prefix
-                        {
-                            ent.grp = extra_groups.iter().find(|g| g.to_lowercase().starts_with(&pfx.to_lowercase())).cloned();
-                        }
-                        ent.attrs.insert("ldap_groups".into(), extra_groups.join(","));
-                    }
+            let group_filter = "(|(objectClass=group)(objectClass=groupOfNames)(objectClass=groupOfUniqueNames))";
+            let g_adapters: Vec<Box<dyn ldap3::adapters::Adapter<_, _>>> = vec![Box::new(EntriesOnly::new()), Box::new(PagedResults::new(page_size))];
+            if let Ok(mut g_search) = ldap.streaming_search_with(g_adapters, g_base, Scope::Subtree, group_filter, vec!["cn", "member", "uniqueMember"]).await {
+                let mut group_entries = Vec::new();
+                while let Ok(Some(raw)) = g_search.next().await {
+                    group_entries.push(SearchEntry::construct(raw));
                 }
+                let _ = g_search.finish().await;
+                apply_group_memberships(&mut import.entities, &group_entries, resolve_nested, owner_group_prefix);
             }
         }
 
         let _ = ldap.unbind().await;
         import.normalize();
         Ok(FetchOutput { import, next_cursor: None })
+    }
+}
+
+/// Resolves direct or transitive nested LDAP group memberships in memory from a single
+/// bulk fetch of group entries, eliminating N+1 per-entity LDAP queries.
+pub fn apply_group_memberships(entities: &mut [EntityRecord], group_entries: &[SearchEntry], transitive: bool, owner_group_prefix: Option<&str>) {
+    let mut group_cn_by_dn: HashMap<String, String> = HashMap::with_capacity(group_entries.len());
+    let mut member_to_groups: HashMap<String, Vec<String>> = HashMap::new();
+
+    for ge in group_entries {
+        let gdn = ge.dn.trim().to_lowercase();
+        if gdn.is_empty() {
+            continue;
+        }
+        let cn = ge
+            .attrs
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("cn"))
+            .and_then(|(_, vals)| vals.first())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        if let Some(cn) = cn {
+            group_cn_by_dn.insert(gdn.clone(), cn);
+        }
+        for (k, vals) in &ge.attrs {
+            if k.eq_ignore_ascii_case("member") || k.eq_ignore_ascii_case("uniqueMember") {
+                for m in vals {
+                    let mdn = m.trim().to_lowercase();
+                    if !mdn.is_empty() {
+                        member_to_groups.entry(mdn).or_default().push(gdn.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let owner_pfx_lower = owner_group_prefix.map(str::to_lowercase);
+    for ent in entities {
+        let Some(dn_lower) = ent.attrs.get("ldap_dn").map(|d| d.trim().to_lowercase()) else {
+            continue;
+        };
+        let Some(direct) = member_to_groups.get(&dn_lower) else {
+            continue;
+        };
+
+        let mut extra_groups: BTreeSet<String> =
+            ent.attrs.get("ldap_groups").map(|s| s.split(',').map(str::trim).filter(|g| !g.is_empty()).map(str::to_owned).collect()).unwrap_or_default();
+
+        if transitive {
+            let mut visited: HashSet<&str> = HashSet::new();
+            let mut queue: VecDeque<&str> = VecDeque::new();
+            for g in direct {
+                if visited.insert(g.as_str()) {
+                    queue.push_back(g.as_str());
+                }
+            }
+            while let Some(gdn) = queue.pop_front() {
+                if let Some(cn) = group_cn_by_dn.get(gdn) {
+                    extra_groups.insert(cn.clone());
+                }
+                if let Some(parents) = member_to_groups.get(gdn) {
+                    for parent in parents {
+                        if visited.insert(parent.as_str()) {
+                            queue.push_back(parent.as_str());
+                        }
+                    }
+                }
+            }
+        } else {
+            for gdn in direct {
+                if let Some(cn) = group_cn_by_dn.get(gdn) {
+                    extra_groups.insert(cn.clone());
+                }
+            }
+        }
+
+        if !extra_groups.is_empty() {
+            if ent.grp.is_none()
+                && let Some(ref pfx) = owner_pfx_lower
+            {
+                ent.grp = extra_groups.iter().find(|g| g.to_lowercase().starts_with(pfx)).cloned();
+            }
+            let joined: Vec<&str> = extra_groups.iter().map(String::as_str).collect();
+            ent.attrs.insert("ldap_groups".into(), joined.join(","));
+        }
     }
 }

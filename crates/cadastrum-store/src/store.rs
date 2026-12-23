@@ -1,22 +1,26 @@
 //! PostgreSQL 18 store implementation: migrations, zstd import & snapshot
 //! persistence, atomic delta activation, change-log auditing, and consumer queries.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::Duration;
 
 use cadastrum_core::{
     BlastGuards, DriftDiff, EdgeRow, EntityRecordProvenance, EntityRow, EntityState, GuardError, Import, MaintenanceRow, MergeError, MergedSnapshot,
     QualityIssue, QualityIssueKind, ReconcileModel, ServiceRow, SnapshotRows, SourceImport, TargetViewConfig, evaluate_import_guards, evaluate_snapshot_guards,
-    merge,
+    merge_with_prior_refs,
 };
 use serde::{Deserialize, Serialize};
+use sqlx::postgres::PgListener;
 use sqlx::types::Json as SqlxJson;
-use sqlx::{PgPool, Postgres, QueryBuilder, Row, Transaction};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::cache::{ActiveSnapshotCache, CachedActiveSnapshot};
 
 const BULK_CHUNK_SIZE: usize = 20_000;
+const SNAPSHOT_NOTIFY_CHANNEL: &str = "cadastrum_snapshot_changed";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -187,7 +191,9 @@ pub struct Store {
 
 impl Store {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool, cache: Arc::new(ActiveSnapshotCache::default()) }
+        let cache = Arc::new(ActiveSnapshotCache::default());
+        spawn_snapshot_listener(pool.clone(), Arc::downgrade(&cache));
+        Self { pool, cache }
     }
 
     pub async fn connect(database_url: &str, max_connections: u32) -> Result<Self, StoreError> {
@@ -217,9 +223,9 @@ impl Store {
 
     /// Stores a normalized source import after verifying fail-closed guards.
     pub async fn record_import(&self, source: &str, source_kind: &str, import: &Import, guards: &BlastGuards) -> Result<ImportOutcome, StoreError> {
-        let (ndjson, hash) = import.to_canonical_ndjson()?;
-        let counts = import.counts_json();
-        let entity_count = import.entities.len() as u64;
+        let (ndjson, hash, normalized) = import.to_canonical_ndjson_and_normalized()?;
+        let counts = normalized.counts_json();
+        let entity_count = normalized.entities.len() as u64;
 
         let mut tx = self.pool.begin().await?;
         Self::lock_reconcile(&mut tx).await?;
@@ -271,7 +277,7 @@ impl Store {
             return Ok(ImportOutcome::Rejected { import_id, reason });
         }
 
-        let compressed = zstd::bulk::compress(&ndjson, 3)?;
+        let compressed = zstd::bulk::compress(&ndjson, 1)?;
 
         // Supersede previous accepted import.
         if let Some((prev_id, _, _)) = prev {
@@ -292,6 +298,7 @@ impl Store {
         .await?;
 
         tx.commit().await?;
+        self.cache.insert_import(import_id, Arc::new(normalized));
         Ok(ImportOutcome::Accepted { import_id, entity_count })
     }
 
@@ -316,68 +323,95 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         Self::lock_reconcile(&mut tx).await?;
 
-        let accepted: Vec<(Uuid, String, String, Vec<u8>)> =
-            sqlx::query_as("SELECT id, source, source_kind, content FROM cadastrum.source_import WHERE state = 'accepted' ORDER BY source")
-                .fetch_all(&mut *tx)
-                .await?;
+        // Fetch only metadata first; blobs are only fetched for import IDs missing from the in-memory cache.
+        let accepted_meta: Vec<(Uuid, String, String)> =
+            sqlx::query_as("SELECT id, source, source_kind FROM cadastrum.source_import WHERE state = 'accepted' ORDER BY source").fetch_all(&mut *tx).await?;
 
-        let import_ids: Vec<Uuid> = accepted.iter().map(|(id, _, _, _)| *id).collect();
+        let import_ids: Vec<Uuid> = accepted_meta.iter().map(|(id, _, _)| *id).collect();
 
-        // Check active snapshot (including content blob for delta activation when cache is cold).
-        let active: Option<(Uuid, i64, Vec<Uuid>, serde_json::Value, Option<Vec<u8>>)> =
-            sqlx::query_as("SELECT id, number, imports, counts, content FROM cadastrum.catalog_snapshot WHERE state = 'active'")
-                .fetch_optional(&mut *tx)
-                .await?;
+        // Check active snapshot metadata first; only read content blob if in-process cache is cold.
+        let active_meta: Option<(Uuid, i64, Vec<Uuid>, serde_json::Value)> =
+            sqlx::query_as("SELECT id, number, imports, counts FROM cadastrum.catalog_snapshot WHERE state = 'active'").fetch_optional(&mut *tx).await?;
 
-        if let Some((_, active_number, ref active_imports, _, _)) = active
+        if let Some((_, active_number, ref active_imports, _)) = active_meta
             && *active_imports == import_ids
         {
             tx.commit().await?;
             return Ok(MergeOutcome::Unchanged { active_number });
         }
 
-        let mut decoded: Vec<(String, String, Import)> = Vec::with_capacity(accepted.len());
-        for (_, source, kind, blob) in accepted {
-            let raw = zstd::stream::decode_all(blob.as_slice())?;
-            let imp = Import::from_ndjson(&raw)?;
+        let missing_ids: Vec<Uuid> = accepted_meta.iter().filter_map(|(id, _, _)| self.cache.get_import(id).is_none().then_some(*id)).collect();
+        let mut fetched_blobs: HashMap<Uuid, Vec<u8>> = HashMap::with_capacity(missing_ids.len());
+        if !missing_ids.is_empty() {
+            let rows: Vec<(Uuid, Vec<u8>)> =
+                sqlx::query_as("SELECT id, content FROM cadastrum.source_import WHERE id = ANY($1::uuid[])").bind(&missing_ids).fetch_all(&mut *tx).await?;
+            for (id, blob) in rows {
+                fetched_blobs.insert(id, blob);
+            }
+        }
+
+        let mut decoded: Vec<(String, String, Arc<Import>)> = Vec::with_capacity(accepted_meta.len());
+        for (id, source, kind) in accepted_meta {
+            let imp = if let Some(cached) = self.cache.get_import(&id) {
+                cached
+            } else {
+                let blob = fetched_blobs.remove(&id).unwrap_or_default();
+                let raw = zstd::stream::decode_all(blob.as_slice())?;
+                let parsed = Arc::new(Import::from_ndjson(&raw)?);
+                self.cache.insert_import(id, Arc::clone(&parsed));
+                parsed
+            };
             decoded.push((source, kind, imp));
         }
+        self.cache.retain_imports(&import_ids);
 
         // Reuse the in-process cached active snapshot (or decode its stored blob) so steady-state
         // merges compute exact table deltas and avoid re-scanning active tables.
-        let prev_snapshot: Option<Arc<MergedSnapshot>> = match &active {
-            Some((_, active_number, _, _, content)) => {
+        let prev_snapshot: Option<Arc<MergedSnapshot>> = match &active_meta {
+            Some((active_id, active_number, _, _)) => {
                 if let Some(cached) = self.cache.load()
                     && cached.meta.number == *active_number
                 {
                     Some(Arc::clone(&cached.snapshot))
-                } else if let Some(blob) = content {
-                    let raw = zstd::stream::decode_all(blob.as_slice())?;
-                    Some(Arc::new(serde_json::from_slice(&raw)?))
                 } else {
-                    None
+                    let content: Option<Vec<u8>> =
+                        sqlx::query_scalar("SELECT content FROM cadastrum.catalog_snapshot WHERE id = $1").bind(active_id).fetch_one(&mut *tx).await?;
+                    if let Some(blob) = content {
+                        let raw = zstd::stream::decode_all(blob.as_slice())?;
+                        Some(Arc::new(serde_json::from_slice(&raw)?))
+                    } else {
+                        None
+                    }
                 }
             }
             None => None,
         };
 
-        // Load prior (source, source_ref) -> entity_id for stable IDs.
-        let prior: HashMap<(String, String), String> = if let Some(prev) = &prev_snapshot {
-            prev.records.iter().map(|r| ((r.source.clone(), r.source_ref.clone()), r.entity_id.clone())).collect()
+        // Load prior (source, source_ref) -> entity_id for stable IDs without cloning Strings when cached.
+        let prior_owned: Vec<(String, String, String)> = if prev_snapshot.is_some() {
+            Vec::new()
         } else {
-            sqlx::query_as::<_, (String, String, String)>("SELECT source, source_ref, entity_id FROM cadastrum.entity_record")
-                .fetch_all(&mut *tx)
-                .await?
-                .into_iter()
-                .map(|(s, r, e)| ((s, r), e))
-                .collect()
+            sqlx::query_as::<_, (String, String, String)>("SELECT source, source_ref, entity_id FROM cadastrum.entity_record").fetch_all(&mut *tx).await?
+        };
+        let prior_ref: HashMap<(&str, &str), &str> = if let Some(prev) = &prev_snapshot {
+            let mut map = HashMap::with_capacity(prev.records.len());
+            for r in &prev.records {
+                map.insert((r.source.as_str(), r.source_ref.as_str()), r.entity_id.as_str());
+            }
+            map
+        } else {
+            let mut map = HashMap::with_capacity(prior_owned.len());
+            for (s, r, e) in &prior_owned {
+                map.insert((s.as_str(), r.as_str()), e.as_str());
+            }
+            map
         };
 
         let source_imports: Vec<SourceImport<'_>> =
-            decoded.iter().map(|(name, kind, imp)| SourceImport { name: name.as_str(), kind: kind.as_str(), import: imp }).collect();
+            decoded.iter().map(|(name, kind, imp)| SourceImport { name: name.as_str(), kind: kind.as_str(), import: imp.as_ref() }).collect();
 
         let snapshot_id = Uuid::now_v7();
-        let merged = match merge(&source_imports, model, &model.precedence, &prior) {
+        let merged = match merge_with_prior_refs(&source_imports, model, &model.precedence, &prior_ref) {
             Ok(m) => m,
             Err(err) => {
                 let reason = err.to_string();
@@ -395,7 +429,7 @@ impl Store {
             }
         };
 
-        let prev_entity_count = active.as_ref().and_then(|(_, _, _, c, _)| c.get("entities").and_then(serde_json::Value::as_u64));
+        let prev_entity_count = active_meta.as_ref().and_then(|(_, _, _, c)| c.get("entities").and_then(serde_json::Value::as_u64));
         let new_entity_count = merged.rows.entities.len() as u64;
         if let Err(err) = evaluate_snapshot_guards(new_entity_count, prev_entity_count, guards) {
             let reason = err.to_string();
@@ -412,38 +446,42 @@ impl Store {
             return Ok(MergeOutcome::Rejected { snapshot_id, reason });
         }
 
-        // Compute transition changes against prior active entities.
+        // Compute transition changes (and entity deltas when prior snapshot is available) in a single linear pass.
         let mut created = 0usize;
         let mut updated = 0usize;
         let mut removed = 0usize;
         let mut change_entries: Vec<(String, &'static str, Option<String>, Option<String>, serde_json::Value)> = Vec::new();
+        let mut delta_upsert_entities: Vec<(&String, &EntityRow)> = Vec::new();
+        let mut delta_del_entities: Vec<&str> = Vec::new();
+
         if let Some(prev) = &prev_snapshot {
-            for (id, row) in &merged.rows.entities {
-                let new_state = row.state.as_str();
-                match prev.rows.entities.get(id) {
-                    None => {
-                        created += 1;
-                        change_entries.push((id.clone(), "created", None, Some(new_state.to_owned()), serde_json::json!({ "class": row.class })));
-                    }
-                    Some(old) if old.state != row.state || old.attrs != row.attrs => {
-                        updated += 1;
-                        change_entries.push((
-                            id.clone(),
-                            "updated",
-                            Some(old.state.as_str().to_owned()),
-                            Some(new_state.to_owned()),
-                            serde_json::json!({ "old_attrs": &old.attrs, "new_attrs": &row.attrs }),
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-            for (old_id, old) in &prev.rows.entities {
-                if !merged.rows.entities.contains_key(old_id) {
+            diff_btree_maps(&prev.rows.entities, &merged.rows.entities, |ev| match ev {
+                MapDiff::Removed(old_id, old) => {
                     removed += 1;
+                    delta_del_entities.push(old_id.as_str());
                     change_entries.push((old_id.clone(), "removed", Some(old.state.as_str().to_owned()), None, serde_json::json!({})));
                 }
-            }
+                MapDiff::Added(id, row) => {
+                    created += 1;
+                    delta_upsert_entities.push((id, row));
+                    change_entries.push((id.clone(), "created", None, Some(row.state.as_str().to_owned()), serde_json::json!({ "class": row.class })));
+                }
+                MapDiff::Both(id, old, row) => {
+                    if old != row {
+                        delta_upsert_entities.push((id, row));
+                        if old.state != row.state || old.attrs != row.attrs {
+                            updated += 1;
+                            change_entries.push((
+                                id.clone(),
+                                "updated",
+                                Some(old.state.as_str().to_owned()),
+                                Some(row.state.as_str().to_owned()),
+                                serde_json::json!({ "old_attrs": &old.attrs, "new_attrs": &row.attrs }),
+                            ));
+                        }
+                    }
+                }
+            });
         } else {
             let prev_entities: HashMap<String, (String, BTreeMap<String, String>)> =
                 sqlx::query_as::<_, (String, String, SqlxJson<BTreeMap<String, String>>)>("SELECT id, state, attrs FROM cadastrum.entity")
@@ -482,14 +520,14 @@ impl Store {
 
         let number: i64 = sqlx::query_scalar("SELECT nextval('cadastrum.catalog_snapshot_number')").fetch_one(&mut *tx).await?;
 
-        if let Some((old_snap_id, _, _, _, _)) = active {
+        if let Some((old_snap_id, _, _, _)) = active_meta {
             sqlx::query("UPDATE cadastrum.catalog_snapshot SET state = 'superseded' WHERE id = $1").bind(old_snap_id).execute(&mut *tx).await?;
         }
 
         // Apply active reconciled tables atomically: delta diff when prior snapshot is known,
         // otherwise full replace using bulk UNNEST statements.
         if let Some(prev) = &prev_snapshot {
-            apply_snapshot_delta(&mut tx, prev, &merged, number).await?;
+            apply_snapshot_delta(&mut tx, prev, &merged, number, &delta_upsert_entities, &delta_del_entities).await?;
         } else {
             sqlx::query("DELETE FROM cadastrum.entity_drift").execute(&mut *tx).await?;
             sqlx::query("DELETE FROM cadastrum.maintenance_window").execute(&mut *tx).await?;
@@ -542,7 +580,7 @@ impl Store {
         });
         let report_json = serde_json::to_value(&merged.report)?;
         let snapshot_bytes = serde_json::to_vec(&merged)?;
-        let snapshot_blob = zstd::bulk::compress(&snapshot_bytes, 3)?;
+        let snapshot_blob = zstd::bulk::compress(&snapshot_bytes, 1)?;
         let entity_count = merged.rows.entities.len();
 
         let activated_at: String = sqlx::query_scalar(
@@ -561,10 +599,14 @@ impl Store {
         .fetch_one(&mut *tx)
         .await?;
 
+        // Transactional NOTIFY wakes peer replicas immediately on COMMIT so they invalidate their caches.
+        sqlx::query("SELECT pg_notify($1, $2)").bind(SNAPSHOT_NOTIFY_CHANNEL).bind(number.to_string()).execute(&mut *tx).await?;
+
         tx.commit().await?;
 
         let meta = ActiveSnapshotMeta { id: snapshot_id, number, activated_at, counts, changes, report: Some(report_json) };
         self.cache.store(Some(Arc::new(CachedActiveSnapshot::new(meta, Arc::new(merged)))));
+        self.cache.set_known_active_number(number);
 
         Ok(MergeOutcome::Activated { snapshot_id, number, entity_count })
     }
@@ -706,10 +748,27 @@ impl Store {
         }))
     }
 
-    /// Returns only the monotonic sequence number of the currently active snapshot via
-    /// the partial unique index `catalog_snapshot_one_active`.
-    pub async fn active_snapshot_number(&self) -> Result<Option<i64>, StoreError> {
+    async fn fetch_active_snapshot_number_db(&self) -> Result<Option<i64>, StoreError> {
         let num: Option<i64> = sqlx::query_scalar("SELECT number FROM cadastrum.catalog_snapshot WHERE state = 'active'").fetch_optional(&self.pool).await?;
+        Ok(num)
+    }
+
+    /// Returns the monotonic sequence number of the currently active snapshot.
+    ///
+    /// When the PostgreSQL `LISTEN cadastrum_snapshot_changed` background task is live,
+    /// steady-state calls return directly from an atomic counter with zero DB round-trips.
+    pub async fn active_snapshot_number(&self) -> Result<Option<i64>, StoreError> {
+        if self.cache.is_listener_ready() {
+            let known = self.cache.known_active_number();
+            if known > 0 {
+                return Ok(Some(known));
+            }
+            if known == -1 {
+                return Ok(None);
+            }
+        }
+        let num = self.fetch_active_snapshot_number_db().await?;
+        self.cache.set_known_active_number(num.unwrap_or(-1));
         Ok(num)
     }
 
@@ -722,10 +781,22 @@ impl Store {
 
     /// Returns a shared, lazily indexed handle to the active catalog snapshot.
     ///
-    /// Revalidates against PostgreSQL via a single-row partial-index check on
-    /// `catalog_snapshot.number`, ensuring multi-replica freshness while avoiding
-    /// repeated blob transfers, zstd decompression, JSON parsing, and graph rebuilds.
+    /// In steady state (with `LISTEN cadastrum_snapshot_changed` active), this performs
+    /// a single lock-free `ArcSwapOption` load with zero PostgreSQL round-trips while
+    /// maintaining immediate multi-replica invalidation on snapshot activation.
     pub async fn active_snapshot_cached(&self) -> Result<Option<Arc<CachedActiveSnapshot>>, StoreError> {
+        if self.cache.is_listener_ready() {
+            let known = self.cache.known_active_number();
+            if known > 0 {
+                if let Some(cached) = self.cache.load()
+                    && cached.meta.number == known
+                {
+                    return Ok(Some(cached));
+                }
+            } else if known == -1 {
+                return Ok(None);
+            }
+        }
         let Some(active_num) = self.active_snapshot_number().await? else {
             self.cache.store(None);
             return Ok(None);
@@ -736,6 +807,12 @@ impl Store {
             return Ok(Some(cached));
         }
         let _guard = self.cache.lock_refresh().await;
+        let Some(active_num) = self.fetch_active_snapshot_number_db().await? else {
+            self.cache.store(None);
+            self.cache.set_known_active_number(-1);
+            return Ok(None);
+        };
+        self.cache.set_known_active_number(active_num);
         if let Some(cached) = self.cache.load()
             && cached.meta.number == active_num
         {
@@ -743,10 +820,13 @@ impl Store {
         }
         let Some((meta, merged)) = self.load_active_snapshot_uncached().await? else {
             self.cache.store(None);
+            self.cache.set_known_active_number(-1);
             return Ok(None);
         };
+        let loaded_num = meta.number;
         let entry = Arc::new(CachedActiveSnapshot::new(meta, Arc::new(merged)));
         self.cache.store(Some(Arc::clone(&entry)));
+        self.cache.set_known_active_number(loaded_num);
         Ok(Some(entry))
     }
 
@@ -885,141 +965,17 @@ impl Store {
     }
 
     pub async fn list_entities(&self, filter: &EntityFilter) -> Result<(Vec<EntitySummary>, i64), StoreError> {
-        let limit = filter.limit.clamp(1, 250);
-        let offset = filter.offset.max(0);
-        let q_like = filter.q.as_deref().map(|s| format!("%{}%", s.trim().to_lowercase()));
-
-        let mut count_qb: QueryBuilder<Postgres> = QueryBuilder::new("SELECT count(*) FROM cadastrum.entity e");
-        push_entity_filters(&mut count_qb, filter, q_like.as_deref());
-
-        let mut page_qb: QueryBuilder<Postgres> = QueryBuilder::new(
-            "SELECT id, name, class, source_type, subtype, state, owner_group, owner_group_source, org_path, attrs, provenance \
-             FROM cadastrum.entity e",
-        );
-        push_entity_filters(&mut page_qb, filter, q_like.as_deref());
-        page_qb.push(" ORDER BY e.name, e.id LIMIT ").push_bind(limit).push(" OFFSET ").push_bind(offset);
-
-        let (total, rows) = tokio::try_join!(count_qb.build_query_scalar::<i64>().fetch_one(&self.pool), page_qb.build().fetch_all(&self.pool))?;
-
-        let mut items = Vec::with_capacity(rows.len());
-        for r in rows {
-            items.push(EntitySummary {
-                id: r.get("id"),
-                name: r.get("name"),
-                class: r.get("class"),
-                source_type: r.get("source_type"),
-                subtype: r.get("subtype"),
-                state: r.get("state"),
-                owner_group: r.get("owner_group"),
-                owner_group_source: r.get("owner_group_source"),
-                org_path: r.get("org_path"),
-                attrs: serde_json::from_value(r.get("attrs"))?,
-                provenance: serde_json::from_value(r.get("provenance"))?,
-            });
-        }
-        Ok((items, total))
+        let Some(cached) = self.active_snapshot_cached().await? else {
+            return Ok((Vec::new(), 0));
+        };
+        Ok(cached.list_entities(filter))
     }
 
     pub async fn get_entity_detail(&self, id: &str) -> Result<Option<EntityDetail>, StoreError> {
-        let Some(r) = sqlx::query(
-            "SELECT id, name, class, source_type, subtype, state, owner_group, owner_group_source, org_path, attrs, provenance \
-             FROM cadastrum.entity WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        else {
+        let Some(cached) = self.active_snapshot_cached().await? else {
             return Ok(None);
         };
-
-        let entity = EntitySummary {
-            id: r.get("id"),
-            name: r.get("name"),
-            class: r.get("class"),
-            source_type: r.get("source_type"),
-            subtype: r.get("subtype"),
-            state: r.get("state"),
-            owner_group: r.get("owner_group"),
-            owner_group_source: r.get("owner_group_source"),
-            org_path: r.get("org_path"),
-            attrs: serde_json::from_value(r.get("attrs"))?,
-            provenance: serde_json::from_value(r.get("provenance"))?,
-        };
-
-        let (aliases, rec_rows, out_rows, in_rows, services, drift_rows) = tokio::try_join!(
-            sqlx::query_as::<_, (String, String)>("SELECT alias, kind FROM cadastrum.entity_alias WHERE entity_id = $1 ORDER BY kind, alias")
-                .bind(id)
-                .fetch_all(&self.pool),
-            sqlx::query(
-                "SELECT source, source_ref, entity_id, desired_spec, actual_result, observed_at \
-                 FROM cadastrum.entity_record WHERE entity_id = $1 ORDER BY source, source_ref",
-            )
-            .bind(id)
-            .fetch_all(&self.pool),
-            sqlx::query("SELECT from_id, to_id, kind, source, attrs FROM cadastrum.entity_edge WHERE from_id = $1 ORDER BY kind, to_id")
-                .bind(id)
-                .fetch_all(&self.pool),
-            sqlx::query("SELECT from_id, to_id, kind, source, attrs FROM cadastrum.entity_edge WHERE to_id = $1 ORDER BY kind, from_id")
-                .bind(id)
-                .fetch_all(&self.pool),
-            sqlx::query_scalar::<_, String>("SELECT service_id FROM cadastrum.entity_service WHERE entity_id = $1 ORDER BY service_id")
-                .bind(id)
-                .fetch_all(&self.pool),
-            sqlx::query(
-                "SELECT entity_id, source, source_ref, field_path, desired, actual \
-                 FROM cadastrum.entity_drift WHERE entity_id = $1 ORDER BY source, field_path",
-            )
-            .bind(id)
-            .fetch_all(&self.pool),
-        )?;
-
-        let records = rec_rows
-            .into_iter()
-            .map(|r| EntityRecordProvenance {
-                source: r.get("source"),
-                source_ref: r.get("source_ref"),
-                entity_id: r.get("entity_id"),
-                desired_spec: r.get("desired_spec"),
-                actual_result: r.get("actual_result"),
-                observed_at: r.get("observed_at"),
-            })
-            .collect();
-
-        let mut outbound_edges = Vec::with_capacity(out_rows.len());
-        for r in out_rows {
-            outbound_edges.push(EdgeRow {
-                from_id: r.get("from_id"),
-                to_id: r.get("to_id"),
-                kind: r.get("kind"),
-                source: r.get("source"),
-                attrs: serde_json::from_value(r.get("attrs"))?,
-            });
-        }
-
-        let mut inbound_edges = Vec::with_capacity(in_rows.len());
-        for r in in_rows {
-            inbound_edges.push(EdgeRow {
-                from_id: r.get("from_id"),
-                to_id: r.get("to_id"),
-                kind: r.get("kind"),
-                source: r.get("source"),
-                attrs: serde_json::from_value(r.get("attrs"))?,
-            });
-        }
-
-        let drifts = drift_rows
-            .into_iter()
-            .map(|r| DriftDiff {
-                entity_id: r.get("entity_id"),
-                source: r.get("source"),
-                source_ref: r.get("source_ref"),
-                field_path: r.get("field_path"),
-                desired: r.get("desired"),
-                actual: r.get("actual"),
-            })
-            .collect();
-
-        Ok(Some(EntityDetail { entity, aliases, records, outbound_edges, inbound_edges, services, drifts }))
+        Ok(cached.get_entity_detail(id))
     }
 
     pub async fn list_services(&self, limit: i64, offset: i64) -> Result<Vec<(String, ServiceRow)>, StoreError> {
@@ -1251,62 +1207,162 @@ pub fn query_targets_from_cached(cached: &CachedActiveSnapshot, view: &TargetVie
     out
 }
 
-fn push_entity_filters(qb: &mut QueryBuilder<Postgres>, filter: &EntityFilter, q_like: Option<&str>) {
-    let mut has_where = false;
-    let mut sep = |qb: &mut QueryBuilder<Postgres>| {
-        if has_where {
-            qb.push(" AND ");
-        } else {
-            qb.push(" WHERE ");
-            has_where = true;
-        }
+/// Spawns a lightweight background PostgreSQL `LISTEN` task that tracks active snapshot
+/// transitions for zero-RTT multi-replica cache invalidation. Automatically exits once
+/// all [`Store`] handles sharing `cache` have been dropped.
+fn spawn_snapshot_listener(pool: PgPool, cache: std::sync::Weak<ActiveSnapshotCache>) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
     };
-    if let Some(class) = &filter.class {
-        sep(qb);
-        qb.push("e.class = ").push_bind(class.clone());
-    }
-    if let Some(owner_group) = &filter.owner_group {
-        sep(qb);
-        qb.push("e.owner_group = ").push_bind(owner_group.clone());
-    }
-    if let Some(state) = &filter.state {
-        sep(qb);
-        qb.push("e.state = ").push_bind(state.clone());
-    }
-    if let Some(org_prefix) = &filter.org_prefix {
-        sep(qb);
-        qb.push("array_to_string(e.org_path, '/') LIKE (").push_bind(org_prefix.clone()).push(" || '%')");
-    }
-    if let Some(like) = q_like {
-        sep(qb);
-        qb.push("(lower(e.id) LIKE ")
-            .push_bind(like.to_owned())
-            .push(" OR lower(e.name) LIKE ")
-            .push_bind(like.to_owned())
-            .push(" OR EXISTS (SELECT 1 FROM cadastrum.entity_alias a WHERE a.entity_id = e.id AND a.alias LIKE ")
-            .push_bind(like.to_owned())
-            .push("))");
+    handle.spawn(async move {
+        loop {
+            let Some(strong) = cache.upgrade() else {
+                return;
+            };
+            strong.set_listener_ready(false);
+            let mut listener = match PgListener::connect_with(&pool).await {
+                Ok(l) => l,
+                Err(_) => {
+                    drop(strong);
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
+            };
+            if listener.listen(SNAPSHOT_NOTIFY_CHANNEL).await.is_err() {
+                drop(strong);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            }
+            // Force a single revalidation after (re-)subscribing so updates missed while disconnected are seen.
+            strong.set_known_active_number(0);
+            strong.set_listener_ready(true);
+            drop(strong);
+
+            loop {
+                let recv = tokio::time::timeout(Duration::from_secs(2), listener.recv()).await;
+                let Some(strong) = cache.upgrade() else {
+                    return;
+                };
+                match recv {
+                    Ok(Ok(notification)) => {
+                        let parsed = notification.payload().trim().parse::<i64>().ok().filter(|&n| n > 0).unwrap_or(0);
+                        strong.set_known_active_number(parsed);
+                    }
+                    Ok(Err(_)) => {
+                        strong.set_listener_ready(false);
+                        strong.set_known_active_number(0);
+                        break;
+                    }
+                    Err(_) => {
+                        // Idle timeout — loop around to re-check Weak liveness.
+                    }
+                }
+            }
+        }
+    });
+}
+
+enum MapDiff<'a, K, V> {
+    Removed(&'a K, &'a V),
+    Added(&'a K, &'a V),
+    Both(&'a K, &'a V, &'a V),
+}
+
+/// Linear O(N + M) two-pointer diff over two sorted `BTreeMap`s (zero tree lookups).
+fn diff_btree_maps<'a, K: Ord, V>(prev: &'a BTreeMap<K, V>, next: &'a BTreeMap<K, V>, mut on_event: impl FnMut(MapDiff<'a, K, V>)) {
+    let mut pi = prev.iter().peekable();
+    let mut ni = next.iter().peekable();
+    loop {
+        match (pi.peek(), ni.peek()) {
+            (Some(&(pk, pv)), Some(&(nk, nv))) => match pk.cmp(nk) {
+                Ordering::Less => {
+                    on_event(MapDiff::Removed(pk, pv));
+                    pi.next();
+                }
+                Ordering::Greater => {
+                    on_event(MapDiff::Added(nk, nv));
+                    ni.next();
+                }
+                Ordering::Equal => {
+                    on_event(MapDiff::Both(nk, pv, nv));
+                    pi.next();
+                    ni.next();
+                }
+            },
+            (Some(&(pk, pv)), None) => {
+                on_event(MapDiff::Removed(pk, pv));
+                pi.next();
+            }
+            (None, Some(&(nk, nv))) => {
+                on_event(MapDiff::Added(nk, nv));
+                ni.next();
+            }
+            (None, None) => break,
+        }
     }
 }
 
+/// Encodes a slice of strings as a PostgreSQL `text[]` array literal for direct `::text[]` casting
+/// in `UNNEST`, avoiding JSONB serialization and per-row correlated `jsonb_array_elements_text` subqueries.
+fn format_pg_text_array(items: &[String]) -> String {
+    if items.is_empty() {
+        return "{}".to_owned();
+    }
+    let cap: usize = 2 + items.iter().map(|s| s.len() + 3).sum::<usize>();
+    let mut out = String::with_capacity(cap);
+    out.push('{');
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        for ch in item.chars() {
+            if ch == '\\' || ch == '"' {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+        out.push('"');
+    }
+    out.push('}');
+    out
+}
+
 /// Applies only row-level deltas between `prev` and `next` inside the active transaction,
-/// avoiding full-table deletes, GIN rebuilds, and FK checks on unchanged rows.
-async fn apply_snapshot_delta(tx: &mut Transaction<'_, Postgres>, prev: &MergedSnapshot, next: &MergedSnapshot, number: i64) -> Result<(), StoreError> {
+/// using O(N + M) sorted two-pointer diffs and avoiding full-table deletes, GIN rebuilds,
+/// and FK checks on unchanged rows.
+async fn apply_snapshot_delta(
+    tx: &mut Transaction<'_, Postgres>,
+    prev: &MergedSnapshot,
+    next: &MergedSnapshot,
+    number: i64,
+    upsert_entities: &[(&String, &EntityRow)],
+    del_entities: &[&str],
+) -> Result<(), StoreError> {
     // 1. Upsert new/changed parent entities & services first so child FK references are valid.
-    let upsert_entities: Vec<(&String, &EntityRow)> = next.rows.entities.iter().filter(|(id, ent)| prev.rows.entities.get(*id) != Some(*ent)).collect();
-    let upsert_services: Vec<(&String, &ServiceRow)> = next.rows.services.iter().filter(|(id, svc)| prev.rows.services.get(*id) != Some(*svc)).collect();
-    bulk_write_entities(tx, &upsert_entities, true).await?;
+    let mut upsert_services: Vec<(&String, &ServiceRow)> = Vec::new();
+    let mut del_services: Vec<&str> = Vec::new();
+    diff_btree_maps(&prev.rows.services, &next.rows.services, |ev| match ev {
+        MapDiff::Removed(id, _) => del_services.push(id.as_str()),
+        MapDiff::Added(id, svc) => upsert_services.push((id, svc)),
+        MapDiff::Both(id, old, new) if old != new => upsert_services.push((id, new)),
+        MapDiff::Both(..) => {}
+    });
+    bulk_write_entities(tx, upsert_entities, true).await?;
     bulk_write_services(tx, &upsert_services, true).await?;
 
-    // 2. Delete removed child rows (and then removed parent entities/services).
-    let prev_drifts: HashMap<(&str, &str, &str, &str), &DriftDiff> =
-        prev.rows.drifts.iter().map(|d| ((d.entity_id.as_str(), d.source.as_str(), d.source_ref.as_str(), d.field_path.as_str()), d)).collect();
-    let next_drifts: HashMap<(&str, &str, &str, &str), &DriftDiff> =
-        next.rows.drifts.iter().map(|d| ((d.entity_id.as_str(), d.source.as_str(), d.source_ref.as_str(), d.field_path.as_str()), d)).collect();
-    let del_drifts: Vec<(&str, &str, &str, &str)> = prev_drifts.keys().copied().filter(|k| !next_drifts.contains_key(k)).collect();
+    // 2. Compute child deltas using linear sorted merges (no HashMaps / BTreeMap probes).
+    let (del_drifts, upsert_drifts) = diff_drifts(&prev.rows.drifts, &next.rows.drifts);
     bulk_delete_drifts(tx, &del_drifts).await?;
 
-    let del_maint: Vec<Uuid> = prev.rows.maintenance.keys().copied().filter(|id| !next.rows.maintenance.contains_key(id)).collect();
+    let mut del_maint: Vec<Uuid> = Vec::new();
+    let mut upsert_maint: Vec<(Uuid, &MaintenanceRow)> = Vec::new();
+    diff_btree_maps(&prev.rows.maintenance, &next.rows.maintenance, |ev| match ev {
+        MapDiff::Removed(id, _) => del_maint.push(*id),
+        MapDiff::Added(id, m) => upsert_maint.push((*id, m)),
+        MapDiff::Both(id, old, new) if old != new => upsert_maint.push((*id, new)),
+        MapDiff::Both(..) => {}
+    });
     bulk_delete_maintenance(tx, &del_maint).await?;
 
     let del_entity_services: Vec<(&str, &str)> =
@@ -1317,39 +1373,28 @@ async fn apply_snapshot_delta(tx: &mut Transaction<'_, Postgres>, prev: &MergedS
         prev.rows.service_aliases.difference(&next.rows.service_aliases).map(|(a, s)| (a.as_str(), s.as_str())).collect();
     bulk_delete_service_aliases(tx, &del_service_aliases).await?;
 
-    let prev_edges: HashMap<(&str, &str, &str, &str), &EdgeRow> =
-        prev.rows.edges.iter().map(|e| ((e.from_id.as_str(), e.to_id.as_str(), e.kind.as_str(), e.source.as_str()), e)).collect();
-    let next_edges: HashMap<(&str, &str, &str, &str), &EdgeRow> =
-        next.rows.edges.iter().map(|e| ((e.from_id.as_str(), e.to_id.as_str(), e.kind.as_str(), e.source.as_str()), e)).collect();
-    let del_edges: Vec<(&str, &str, &str, &str)> = prev_edges.keys().copied().filter(|k| !next_edges.contains_key(k)).collect();
+    let (del_edges, upsert_edges) = diff_edges(&prev.rows.edges, &next.rows.edges);
     bulk_delete_edges(tx, &del_edges).await?;
 
-    let del_aliases: Vec<(&str, &str)> =
-        prev.rows.aliases.keys().filter(|k| !next.rows.aliases.contains_key(*k)).map(|(a, e)| (a.as_str(), e.as_str())).collect();
+    let mut del_aliases: Vec<(&str, &str)> = Vec::new();
+    let mut upsert_aliases: Vec<((&str, &str), &str)> = Vec::new();
+    diff_btree_maps(&prev.rows.aliases, &next.rows.aliases, |ev| match ev {
+        MapDiff::Removed((a, e), _) => del_aliases.push((a.as_str(), e.as_str())),
+        MapDiff::Added((a, e), k) => upsert_aliases.push(((a.as_str(), e.as_str()), k.as_str())),
+        MapDiff::Both((a, e), old_k, new_k) if old_k != new_k => upsert_aliases.push(((a.as_str(), e.as_str()), new_k.as_str())),
+        MapDiff::Both(..) => {}
+    });
     bulk_delete_aliases(tx, &del_aliases).await?;
 
-    let prev_records: HashMap<(&str, &str), &EntityRecordProvenance> = prev.records.iter().map(|r| ((r.source.as_str(), r.source_ref.as_str()), r)).collect();
-    let next_records: HashMap<(&str, &str), &EntityRecordProvenance> = next.records.iter().map(|r| ((r.source.as_str(), r.source_ref.as_str()), r)).collect();
-    let del_records: Vec<(&str, &str)> = prev_records.keys().copied().filter(|k| !next_records.contains_key(k)).collect();
+    let (del_records, upsert_records) = diff_records(&prev.records, &next.records);
     bulk_delete_records(tx, &del_records).await?;
 
-    let del_services: Vec<&str> = prev.rows.services.keys().filter(|id| !next.rows.services.contains_key(*id)).map(String::as_str).collect();
     bulk_delete_by_text_id(tx, "DELETE FROM cadastrum.service WHERE id = ANY($1::text[])", &del_services).await?;
-
-    let del_entities: Vec<&str> = prev.rows.entities.keys().filter(|id| !next.rows.entities.contains_key(*id)).map(String::as_str).collect();
-    bulk_delete_by_text_id(tx, "DELETE FROM cadastrum.entity WHERE id = ANY($1::text[])", &del_entities).await?;
+    bulk_delete_by_text_id(tx, "DELETE FROM cadastrum.entity WHERE id = ANY($1::text[])", del_entities).await?;
 
     // 3. Upsert added/changed child rows.
-    let upsert_records: Vec<&EntityRecordProvenance> =
-        next.records.iter().filter(|r| prev_records.get(&(r.source.as_str(), r.source_ref.as_str())) != Some(r)).collect();
     bulk_write_records(tx, &upsert_records, true).await?;
-
-    let upsert_aliases: Vec<((&str, &str), &str)> =
-        next.rows.aliases.iter().filter(|(k, v)| prev.rows.aliases.get(*k) != Some(*v)).map(|((a, e), k)| ((a.as_str(), e.as_str()), k.as_str())).collect();
     bulk_write_aliases(tx, &upsert_aliases, true).await?;
-
-    let upsert_edges: Vec<&EdgeRow> =
-        next.rows.edges.iter().filter(|e| prev_edges.get(&(e.from_id.as_str(), e.to_id.as_str(), e.kind.as_str(), e.source.as_str())) != Some(e)).collect();
     bulk_write_edges(tx, &upsert_edges, true).await?;
 
     let add_service_aliases: Vec<(&str, &str)> =
@@ -1360,22 +1405,151 @@ async fn apply_snapshot_delta(tx: &mut Transaction<'_, Postgres>, prev: &MergedS
         next.rows.entity_services.difference(&prev.rows.entity_services).map(|(e, s)| (e.as_str(), s.as_str())).collect();
     bulk_insert_entity_services(tx, &add_entity_services, true).await?;
 
-    let upsert_maint: Vec<(Uuid, &MaintenanceRow)> =
-        next.rows.maintenance.iter().filter(|(id, m)| prev.rows.maintenance.get(*id) != Some(*m)).map(|(id, m)| (*id, m)).collect();
     bulk_write_maintenance(tx, &upsert_maint, true).await?;
-
-    let upsert_drifts: Vec<&DriftDiff> = next
-        .rows
-        .drifts
-        .iter()
-        .filter(|d| prev_drifts.get(&(d.entity_id.as_str(), d.source.as_str(), d.source_ref.as_str(), d.field_path.as_str())) != Some(d))
-        .collect();
     bulk_write_drifts(tx, &upsert_drifts, true).await?;
 
-    // 4. Refresh active snapshot quality issues (stamped with the new snapshot number).
-    sqlx::query("DELETE FROM cadastrum.quality_issue").execute(&mut **tx).await?;
-    bulk_insert_quality_issues(tx, number, &next.rows.quality_issues).await?;
+    // 4. Refresh active snapshot quality issues (stamp existing rows in-place when unchanged).
+    if prev.rows.quality_issues == next.rows.quality_issues {
+        if !next.rows.quality_issues.is_empty() {
+            sqlx::query("UPDATE cadastrum.quality_issue SET snapshot_number = $1").bind(number).execute(&mut **tx).await?;
+        }
+    } else {
+        sqlx::query("DELETE FROM cadastrum.quality_issue").execute(&mut **tx).await?;
+        bulk_insert_quality_issues(tx, number, &next.rows.quality_issues).await?;
+    }
     Ok(())
+}
+
+fn diff_edges<'a>(
+    prev: &'a std::collections::BTreeSet<EdgeRow>,
+    next: &'a std::collections::BTreeSet<EdgeRow>,
+) -> (Vec<(&'a str, &'a str, &'a str, &'a str)>, Vec<&'a EdgeRow>) {
+    let mut del = Vec::new();
+    let mut ups = Vec::new();
+    let mut pi = prev.iter().peekable();
+    let mut ni = next.iter().peekable();
+    let key = |e: &'a EdgeRow| (e.from_id.as_str(), e.to_id.as_str(), e.kind.as_str(), e.source.as_str());
+    loop {
+        match (pi.peek(), ni.peek()) {
+            (Some(&pe), Some(&ne)) => match key(pe).cmp(&key(ne)) {
+                Ordering::Less => {
+                    del.push(key(pe));
+                    pi.next();
+                }
+                Ordering::Greater => {
+                    ups.push(ne);
+                    ni.next();
+                }
+                Ordering::Equal => {
+                    if pe.attrs != ne.attrs {
+                        ups.push(ne);
+                    }
+                    pi.next();
+                    ni.next();
+                }
+            },
+            (Some(&pe), None) => {
+                del.push(key(pe));
+                pi.next();
+            }
+            (None, Some(&ne)) => {
+                ups.push(ne);
+                ni.next();
+            }
+            (None, None) => break,
+        }
+    }
+    (del, ups)
+}
+
+fn diff_records<'a>(prev: &'a [EntityRecordProvenance], next: &'a [EntityRecordProvenance]) -> (Vec<(&'a str, &'a str)>, Vec<&'a EntityRecordProvenance>) {
+    let mut p_sorted: Vec<&EntityRecordProvenance> = prev.iter().collect();
+    let mut n_sorted: Vec<&EntityRecordProvenance> = next.iter().collect();
+    p_sorted.sort_unstable_by(|a, b| a.source.cmp(&b.source).then_with(|| a.source_ref.cmp(&b.source_ref)));
+    n_sorted.sort_unstable_by(|a, b| a.source.cmp(&b.source).then_with(|| a.source_ref.cmp(&b.source_ref)));
+
+    let mut del = Vec::new();
+    let mut ups = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < p_sorted.len() && j < n_sorted.len() {
+        let pk = (p_sorted[i].source.as_str(), p_sorted[i].source_ref.as_str());
+        let nk = (n_sorted[j].source.as_str(), n_sorted[j].source_ref.as_str());
+        match pk.cmp(&nk) {
+            Ordering::Less => {
+                del.push(pk);
+                i += 1;
+            }
+            Ordering::Greater => {
+                ups.push(n_sorted[j]);
+                j += 1;
+            }
+            Ordering::Equal => {
+                if p_sorted[i] != n_sorted[j] {
+                    ups.push(n_sorted[j]);
+                }
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    while i < p_sorted.len() {
+        del.push((p_sorted[i].source.as_str(), p_sorted[i].source_ref.as_str()));
+        i += 1;
+    }
+    while j < n_sorted.len() {
+        ups.push(n_sorted[j]);
+        j += 1;
+    }
+    (del, ups)
+}
+
+fn diff_drifts<'a>(prev: &'a [DriftDiff], next: &'a [DriftDiff]) -> (Vec<(&'a str, &'a str, &'a str, &'a str)>, Vec<&'a DriftDiff>) {
+    let mut p_sorted: Vec<&DriftDiff> = prev.iter().collect();
+    let mut n_sorted: Vec<&DriftDiff> = next.iter().collect();
+    let cmp_drift = |a: &&DriftDiff, b: &&DriftDiff| {
+        a.entity_id
+            .cmp(&b.entity_id)
+            .then_with(|| a.source.cmp(&b.source))
+            .then_with(|| a.source_ref.cmp(&b.source_ref))
+            .then_with(|| a.field_path.cmp(&b.field_path))
+    };
+    p_sorted.sort_unstable_by(cmp_drift);
+    n_sorted.sort_unstable_by(cmp_drift);
+    let key = |d: &'a DriftDiff| (d.entity_id.as_str(), d.source.as_str(), d.source_ref.as_str(), d.field_path.as_str());
+
+    let mut del = Vec::new();
+    let mut ups = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < p_sorted.len() && j < n_sorted.len() {
+        let pk = key(p_sorted[i]);
+        let nk = key(n_sorted[j]);
+        match pk.cmp(&nk) {
+            Ordering::Less => {
+                del.push(pk);
+                i += 1;
+            }
+            Ordering::Greater => {
+                ups.push(n_sorted[j]);
+                j += 1;
+            }
+            Ordering::Equal => {
+                if p_sorted[i] != n_sorted[j] {
+                    ups.push(n_sorted[j]);
+                }
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    while i < p_sorted.len() {
+        del.push(key(p_sorted[i]));
+        i += 1;
+    }
+    while j < n_sorted.len() {
+        ups.push(n_sorted[j]);
+        j += 1;
+    }
+    (del, ups)
 }
 
 async fn bulk_delete_by_text_id(tx: &mut Transaction<'_, Postgres>, sql: &'static str, ids: &[&str]) -> Result<(), StoreError> {
@@ -1487,9 +1661,8 @@ async fn bulk_write_entities(tx: &mut Transaction<'_, Postgres>, items: &[(&Stri
         "INSERT INTO cadastrum.entity \
          (id, name, class, source_type, subtype, state, owner_group, owner_group_source, org_path, attrs, provenance, updated_at) \
          SELECT u.id, u.name, u.class, u.source_type, u.subtype, u.state, u.owner_group, u.owner_group_source, \
-                CASE WHEN u.org_path = '[]'::jsonb THEN ARRAY[]::text[] ELSE ARRAY(SELECT jsonb_array_elements_text(u.org_path)) END, \
-                u.attrs, u.provenance, now() \
-         FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::jsonb[], $10::jsonb[], $11::jsonb[]) \
+                u.org_path::text[], u.attrs, u.provenance, now() \
+         FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::jsonb[], $11::jsonb[]) \
               AS u(id, name, class, source_type, subtype, state, owner_group, owner_group_source, org_path, attrs, provenance) \
          ON CONFLICT (id) DO UPDATE SET \
             name = EXCLUDED.name, class = EXCLUDED.class, source_type = EXCLUDED.source_type, subtype = EXCLUDED.subtype, \
@@ -1499,9 +1672,8 @@ async fn bulk_write_entities(tx: &mut Transaction<'_, Postgres>, items: &[(&Stri
         "INSERT INTO cadastrum.entity \
          (id, name, class, source_type, subtype, state, owner_group, owner_group_source, org_path, attrs, provenance, updated_at) \
          SELECT u.id, u.name, u.class, u.source_type, u.subtype, u.state, u.owner_group, u.owner_group_source, \
-                CASE WHEN u.org_path = '[]'::jsonb THEN ARRAY[]::text[] ELSE ARRAY(SELECT jsonb_array_elements_text(u.org_path)) END, \
-                u.attrs, u.provenance, now() \
-         FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::jsonb[], $10::jsonb[], $11::jsonb[]) \
+                u.org_path::text[], u.attrs, u.provenance, now() \
+         FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::jsonb[], $11::jsonb[]) \
               AS u(id, name, class, source_type, subtype, state, owner_group, owner_group_source, org_path, attrs, provenance)"
     };
     for chunk in items.chunks(BULK_CHUNK_SIZE) {
@@ -1526,7 +1698,7 @@ async fn bulk_write_entities(tx: &mut Transaction<'_, Postgres>, items: &[(&Stri
             states.push(ent.state.as_str());
             owner_groups.push(ent.owner_group.as_deref());
             owner_group_sources.push(ent.owner_group_source.as_deref());
-            org_paths.push(SqlxJson(&ent.org_path));
+            org_paths.push(format_pg_text_array(&ent.org_path));
             attrs.push(SqlxJson(&ent.attrs));
             provenances.push(SqlxJson(&ent.provenance));
         }
@@ -1645,9 +1817,8 @@ async fn bulk_write_services(tx: &mut Transaction<'_, Postgres>, items: &[(&Stri
         "INSERT INTO cadastrum.service \
          (id, name, criticality, hours, owner_group, owner_group_source, itsm_ref, parent_id, org_path, attrs) \
          SELECT u.id, u.name, u.criticality, u.hours, u.owner_group, u.owner_group_source, u.itsm_ref, u.parent_id, \
-                CASE WHEN u.org_path = '[]'::jsonb THEN ARRAY[]::text[] ELSE ARRAY(SELECT jsonb_array_elements_text(u.org_path)) END, \
-                u.attrs \
-         FROM UNNEST($1::text[], $2::text[], $3::int4[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::jsonb[], $10::jsonb[]) \
+                u.org_path::text[], u.attrs \
+         FROM UNNEST($1::text[], $2::text[], $3::int4[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::jsonb[]) \
               AS u(id, name, criticality, hours, owner_group, owner_group_source, itsm_ref, parent_id, org_path, attrs) \
          ON CONFLICT (id) DO UPDATE SET \
             name = EXCLUDED.name, criticality = EXCLUDED.criticality, hours = EXCLUDED.hours, \
@@ -1657,9 +1828,8 @@ async fn bulk_write_services(tx: &mut Transaction<'_, Postgres>, items: &[(&Stri
         "INSERT INTO cadastrum.service \
          (id, name, criticality, hours, owner_group, owner_group_source, itsm_ref, parent_id, org_path, attrs) \
          SELECT u.id, u.name, u.criticality, u.hours, u.owner_group, u.owner_group_source, u.itsm_ref, u.parent_id, \
-                CASE WHEN u.org_path = '[]'::jsonb THEN ARRAY[]::text[] ELSE ARRAY(SELECT jsonb_array_elements_text(u.org_path)) END, \
-                u.attrs \
-         FROM UNNEST($1::text[], $2::text[], $3::int4[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::jsonb[], $10::jsonb[]) \
+                u.org_path::text[], u.attrs \
+         FROM UNNEST($1::text[], $2::text[], $3::int4[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::jsonb[]) \
               AS u(id, name, criticality, hours, owner_group, owner_group_source, itsm_ref, parent_id, org_path, attrs)"
     };
     for chunk in items.chunks(BULK_CHUNK_SIZE) {
@@ -1683,7 +1853,7 @@ async fn bulk_write_services(tx: &mut Transaction<'_, Postgres>, items: &[(&Stri
             owner_group_sources.push(svc.owner_group_source.as_deref());
             itsm_refs.push(svc.itsm_ref.as_deref());
             parent_ids.push(svc.parent_id.as_deref());
-            org_paths.push(SqlxJson(&svc.org_path));
+            org_paths.push(format_pg_text_array(&svc.org_path));
             attrs.push(SqlxJson(&svc.attrs));
         }
         sqlx::query(sql)
@@ -2078,5 +2248,65 @@ mod tests {
         rec_a.sort_by(|x, y| (&x.source, &x.source_ref).cmp(&(&y.source, &y.source_ref)));
         rec_b.sort_by(|x, y| (&x.source, &x.source_ref).cmp(&(&y.source, &y.source_ref)));
         assert_eq!(rec_a, rec_b);
+    }
+
+    #[tokio::test]
+    async fn cached_list_detail_array_escaping_and_multi_replica_notify() {
+        let db = crate::TestDb::create().await;
+        let replica_a = Store::connect(db.url(), 4).await.unwrap();
+        replica_a.migrate().await.unwrap();
+        let replica_b = Store::connect(db.url(), 4).await.unwrap();
+
+        // Give the background PgListener a brief moment to subscribe on replica_b.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let mut imp1 = Import::default();
+        let mut e1 = EntityRecord::new("srv-1", "alpha.example.internal");
+        e1.class = Some("host".into());
+        e1.grp = Some("team-alpha".into());
+        // Exercise tricky PG text[] array characters (quotes, backslash, comma, braces, literal "NULL").
+        e1.org_path = vec!["prod".into(), r#"dept,"a\b"{x}"#.into(), "NULL".into()];
+        e1.attrs.insert("region".into(), "eu-central".into());
+        imp1.entities.push(e1);
+        imp1.aliases.push(AliasRecord { entity_id: "srv-1".into(), alias: "alpha.example.internal".into(), kind: "fqdn".into() });
+        imp1.aliases.push(AliasRecord { entity_id: "srv-1".into(), alias: "10.30.0.1".into(), kind: "ip".into() });
+
+        replica_a.record_import("cmdb", "sql", &imp1, &BlastGuards::default()).await.unwrap();
+        replica_a.merge_and_activate(&ReconcileModel::default(), &BlastGuards::default()).await.unwrap();
+
+        // Verify PostgreSQL stored exact org_path elements via format_pg_text_array.
+        let db_org_path: Vec<String> =
+            sqlx::query_scalar("SELECT org_path FROM cadastrum.entity WHERE id = 'cmdb/srv-1'").fetch_one(replica_a.pool()).await.unwrap();
+        assert_eq!(db_org_path, vec!["prod", r#"dept,"a\b"{x}"#, "NULL"]);
+
+        // Warm replica_b cache on snapshot #1 and verify cached list_entities + get_entity_detail.
+        let (items, total) =
+            replica_b.list_entities(&EntityFilter { q: Some("10.30.0.1".into()), class: Some("host".into()), limit: 50, ..Default::default() }).await.unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(items[0].id, "cmdb/srv-1");
+        let detail = replica_b.get_entity_detail("cmdb/srv-1").await.unwrap().unwrap();
+        assert_eq!(detail.entity.name, "alpha.example.internal");
+        assert!(detail.aliases.iter().any(|(a, k)| a == "10.30.0.1" && k == "ip"));
+
+        // Activate snapshot #2 on replica_a and verify replica_b invalidates via LISTEN/NOTIFY.
+        let mut imp2 = imp1.clone();
+        let mut e2 = EntityRecord::new("srv-2", "beta.example.internal");
+        e2.class = Some("vm".into());
+        imp2.entities.push(e2);
+        replica_a.record_import("cmdb", "sql", &imp2, &BlastGuards::default()).await.unwrap();
+        replica_a.merge_and_activate(&ReconcileModel::default(), &BlastGuards::default()).await.unwrap();
+
+        let mut seen_snap_2 = false;
+        for _ in 0..40 {
+            if replica_b.active_snapshot_number().await.unwrap() == Some(2) {
+                seen_snap_2 = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(seen_snap_2, "replica_b did not receive snapshot #2 notification");
+        let (items2, total2) = replica_b.list_entities(&EntityFilter { limit: 50, ..Default::default() }).await.unwrap();
+        assert_eq!(total2, 2);
+        assert_eq!(items2.len(), 2);
     }
 }

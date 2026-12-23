@@ -173,7 +173,58 @@ async fn benchmark_reconcile_activate_and_reads() {
     let state = AppState { auth: AuthState::from_config(&cfg.auth).unwrap(), config: Arc::new(cfg), store, metrics: Arc::new(Metrics::new()) };
     let app = router(state);
 
+    // Warm lazy snapshot indexes once before measuring steady-state endpoint latencies.
+    for path in [
+        "/api/v1/entities/cmdb/ci-000000/blast-radius",
+        "/api/v1/entities/cmdb/ci-000001/subgraph?depth=2",
+        "/api/v1/entities?limit=50",
+        "/api/v1/entities/cmdb/ci-000001",
+    ] {
+        let r = app.clone().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
     let iters = 20;
+
+    // Enrichment cold compile (JSON v1) + warm ETag 304
+    let t_enr_cold = Instant::now();
+    let r0 = app.clone().oneshot(Request::get("/api/v1/enrichment/hosts-json").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(r0.status(), StatusCode::OK);
+    let enrich_json_cold_ms = t_enr_cold.elapsed().as_secs_f64() * 1000.0;
+    let enrich_etag = r0.headers().get(header::ETAG).unwrap().to_str().unwrap().to_owned();
+
+    let t_enr_csv = Instant::now();
+    let r_csv = app.clone().oneshot(Request::get("/api/v1/enrichment/hosts-csv").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(r_csv.status(), StatusCode::OK);
+    let enrich_csv_cold_ms = t_enr_csv.elapsed().as_secs_f64() * 1000.0;
+
+    let t_enr = Instant::now();
+    for _ in 0..iters {
+        let r = app
+            .clone()
+            .oneshot(Request::get("/api/v1/enrichment/hosts-json").header(header::IF_NONE_MATCH, &enrich_etag).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+    }
+    let enrich_304_ms = t_enr.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // Excubio cold JSON + warm ETag 304
+    let t_ex_cold = Instant::now();
+    let r_ex0 = app.clone().oneshot(Request::get("/api/v1/snapshots/active/excubio").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(r_ex0.status(), StatusCode::OK);
+    let excubio_cold_ms = t_ex_cold.elapsed().as_secs_f64() * 1000.0;
+    let excubio_etag = r_ex0.headers().get(header::ETAG).unwrap().to_str().unwrap().to_owned();
+    let t_ex = Instant::now();
+    for _ in 0..iters {
+        let r = app
+            .clone()
+            .oneshot(Request::get("/api/v1/snapshots/active/excubio").header(header::IF_NONE_MATCH, &excubio_etag).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+    }
+    let excubio_304_ms = t_ex.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 
     let t_br = Instant::now();
     for _ in 0..iters {
@@ -189,37 +240,23 @@ async fn benchmark_reconcile_activate_and_reads() {
     }
     let subgraph_ms = t_sg.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 
-    // Enrichment warm ETag 304
-    let r0 = app.clone().oneshot(Request::get("/api/v1/enrichment/hosts-json").body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(r0.status(), StatusCode::OK);
-    let enrich_etag = r0.headers().get(header::ETAG).unwrap().to_str().unwrap().to_owned();
-    let t_enr = Instant::now();
+    // Entity list plain + substring search
+    let t_list = Instant::now();
     for _ in 0..iters {
-        let r = app
-            .clone()
-            .oneshot(Request::get("/api/v1/enrichment/hosts-json").header(header::IF_NONE_MATCH, &enrich_etag).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+        let r = app.clone().oneshot(Request::get("/api/v1/entities?limit=50").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
     }
-    let enrich_304_ms = t_enr.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    let list_plain_ms = t_list.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 
-    // Excubio warm ETag 304
-    let r_ex0 = app.clone().oneshot(Request::get("/api/v1/snapshots/active/excubio").body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(r_ex0.status(), StatusCode::OK);
-    let excubio_etag = r_ex0.headers().get(header::ETAG).unwrap().to_str().unwrap().to_owned();
-    let t_ex = Instant::now();
+    let search_target = format!("/api/v1/entities?q=srv-{:06}&limit=50", entity_count / 2);
+    let t_search = Instant::now();
     for _ in 0..iters {
-        let r = app
-            .clone()
-            .oneshot(Request::get("/api/v1/snapshots/active/excubio").header(header::IF_NONE_MATCH, &excubio_etag).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+        let r = app.clone().oneshot(Request::get(&search_target).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
     }
-    let excubio_304_ms = t_ex.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    let list_search_ms = t_search.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 
-    // MCP resolve_ip
+    // MCP resolve_ip (warm ip_index)
     let mcp_body = serde_json::to_vec(&serde_json::json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -227,6 +264,7 @@ async fn benchmark_reconcile_activate_and_reads() {
         "params": { "name": "resolve_ip", "arguments": { "ip": "10.0.0.42" } }
     }))
     .unwrap();
+    let _ = app.clone().oneshot(Request::post("/mcp").header("content-type", "application/json").body(Body::from(mcp_body.clone())).unwrap()).await.unwrap();
     let t_ip = Instant::now();
     for _ in 0..iters {
         let r =
@@ -244,15 +282,20 @@ async fn benchmark_reconcile_activate_and_reads() {
     let detail_ms = t_det.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 
     eprintln!("\n=== Cadastrum Benchmark ({entity_count} entities, 2 sources) ===");
-    eprintln!("merge (cold)         : {merge_ms:8.2} ms");
-    eprintln!("merge (with prior)   : {merge_prior_ms:8.2} ms");
-    eprintln!("record_import (x2)   : {import_ms:8.2} ms");
-    eprintln!("merge_and_activate #1: {activate_ms:8.2} ms");
-    eprintln!("merge_and_activate #2: {activate_delta_ms:8.2} ms (1% delta)");
-    eprintln!("GET blast-radius avg : {blast_radius_ms:8.2} ms");
-    eprintln!("GET subgraph avg     : {subgraph_ms:8.2} ms");
-    eprintln!("GET enrich 304 avg   : {enrich_304_ms:8.2} ms");
-    eprintln!("GET excubio 304 avg  : {excubio_304_ms:8.2} ms");
-    eprintln!("MCP resolve_ip avg   : {mcp_resolve_ip_ms:8.2} ms");
-    eprintln!("GET entity detail avg: {detail_ms:8.2} ms");
+    eprintln!("merge (cold)          : {merge_ms:8.2} ms");
+    eprintln!("merge (with prior)    : {merge_prior_ms:8.2} ms");
+    eprintln!("record_import (x2)    : {import_ms:8.2} ms");
+    eprintln!("merge_and_activate #1 : {activate_ms:8.2} ms");
+    eprintln!("merge_and_activate #2 : {activate_delta_ms:8.2} ms (1% delta)");
+    eprintln!("enrich JSON v1 (cold) : {enrich_json_cold_ms:8.2} ms");
+    eprintln!("enrich CSV (cold)     : {enrich_csv_cold_ms:8.2} ms");
+    eprintln!("excubio JSON (cold)   : {excubio_cold_ms:8.2} ms");
+    eprintln!("GET /entities plain   : {list_plain_ms:8.3} ms");
+    eprintln!("GET /entities?q=...   : {list_search_ms:8.3} ms");
+    eprintln!("GET entity detail avg : {detail_ms:8.3} ms");
+    eprintln!("GET blast-radius avg  : {blast_radius_ms:8.3} ms");
+    eprintln!("GET subgraph avg      : {subgraph_ms:8.3} ms");
+    eprintln!("GET enrich 304 avg    : {enrich_304_ms:8.3} ms");
+    eprintln!("GET excubio 304 avg   : {excubio_304_ms:8.3} ms");
+    eprintln!("MCP resolve_ip avg    : {mcp_resolve_ip_ms:8.3} ms");
 }

@@ -93,16 +93,22 @@ pub fn compile_bundle(
 
     match cfg.format {
         EnrichmentFormat::Csv => {
-            let cols: Vec<String> = if cfg.columns.is_empty() {
-                vec!["entity_id".into(), "name".into(), "fqdn".into(), "ip".into(), "class".into(), "owner_group".into(), "org_path".into(), "services".into()]
+            let cols: Vec<&str> = if cfg.columns.is_empty() {
+                vec!["entity_id", "name", "fqdn", "ip", "class", "owner_group", "org_path", "services"]
             } else {
-                cfg.columns.clone()
+                cfg.columns.iter().map(String::as_str).collect()
             };
-            let mut out = String::new();
-            out.push_str(&cols.iter().map(|c| csv_escape(c)).collect::<Vec<_>>().join(","));
+            let mut out = String::with_capacity(snapshot.rows.entities.len() * 128 + 128);
+            for (i, col) in cols.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                push_csv_escaped(&mut out, col);
+            }
             out.push('\n');
 
             let mut entry_count = 0usize;
+            let mut joined_buf = String::new();
             for (eid, ent) in &snapshot.rows.entities {
                 if ent.state != EntityState::Present {
                     continue;
@@ -112,23 +118,42 @@ pub fn compile_bundle(
                 }
                 let fqdn = entity_fqdns.get(eid.as_str()).and_then(|v| v.first()).copied().unwrap_or("");
                 let ip = entity_ips.get(eid.as_str()).and_then(|v| v.first()).copied().unwrap_or("");
-                let svcs = entity_services.get(eid.as_str()).map(|v| v.join(";")).unwrap_or_default();
-                let org = ent.org_path.join("/");
-                let row: Vec<String> = cols
-                    .iter()
-                    .map(|col| match col.as_str() {
-                        "entity_id" => csv_escape(eid),
-                        "name" => csv_escape(&ent.name),
-                        "fqdn" => csv_escape(fqdn),
-                        "ip" => csv_escape(ip),
-                        "class" => csv_escape(&ent.class),
-                        "owner_group" => csv_escape(ent.owner_group.as_deref().unwrap_or("")),
-                        "org_path" => csv_escape(&org),
-                        "services" => csv_escape(&svcs),
-                        other => csv_escape(ent.attrs.get(other).map(String::as_str).unwrap_or("")),
-                    })
-                    .collect();
-                out.push_str(&row.join(","));
+                for (i, &col) in cols.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    match col {
+                        "entity_id" => push_csv_escaped(&mut out, eid),
+                        "name" => push_csv_escaped(&mut out, &ent.name),
+                        "fqdn" => push_csv_escaped(&mut out, fqdn),
+                        "ip" => push_csv_escaped(&mut out, ip),
+                        "class" => push_csv_escaped(&mut out, &ent.class),
+                        "owner_group" => push_csv_escaped(&mut out, ent.owner_group.as_deref().unwrap_or("")),
+                        "org_path" => {
+                            joined_buf.clear();
+                            for (j, seg) in ent.org_path.iter().enumerate() {
+                                if j > 0 {
+                                    joined_buf.push('/');
+                                }
+                                joined_buf.push_str(seg);
+                            }
+                            push_csv_escaped(&mut out, &joined_buf);
+                        }
+                        "services" => {
+                            joined_buf.clear();
+                            if let Some(svcs) = entity_services.get(eid.as_str()) {
+                                for (j, s) in svcs.iter().enumerate() {
+                                    if j > 0 {
+                                        joined_buf.push(';');
+                                    }
+                                    joined_buf.push_str(s);
+                                }
+                            }
+                            push_csv_escaped(&mut out, &joined_buf);
+                        }
+                        other => push_csv_escaped(&mut out, ent.attrs.get(other).map(String::as_str).unwrap_or("")),
+                    }
+                }
                 out.push('\n');
                 entry_count += 1;
             }
@@ -148,8 +173,9 @@ pub fn compile_bundle(
             })
         }
         EnrichmentFormat::JsonV1 => {
-            let mut entries: BTreeMap<String, serde_json::Value> = BTreeMap::new();
-            let mut entity_json_cache: HashMap<&str, serde_json::Value> = HashMap::with_capacity(snapshot.rows.entities.len());
+            let mut entries: BTreeMap<String, usize> = BTreeMap::new();
+            let mut views: Vec<EntityEnrichmentRef<'_>> = Vec::with_capacity(snapshot.rows.entities.len());
+            let mut view_idx: HashMap<&str, usize> = HashMap::with_capacity(snapshot.rows.entities.len());
             let mut suppressed_ambiguous_ips = 0usize;
 
             for (ip, owners) in &ip_to_entities {
@@ -159,9 +185,8 @@ pub fn compile_bundle(
                     for &eid in owners {
                         let ent = &snapshot.rows.entities[eid];
                         if let Some(cluster) = ent.attrs.get("cluster") {
-                            let scoped_key = format!("{cluster}|{ip}");
-                            let val = entity_json_cache.entry(eid).or_insert_with(|| entity_enrichment_json(eid, ent, &entity_services)).clone();
-                            entries.insert(scoped_key, val);
+                            let idx = ensure_entity_view(eid, ent, &entity_services, &mut views, &mut view_idx);
+                            entries.insert(format!("{cluster}|{ip}"), idx);
                             emitted_scoped = true;
                         }
                     }
@@ -172,21 +197,21 @@ pub fn compile_bundle(
                 }
                 let eid = *owners.iter().next().expect("non-empty");
                 let ent = &snapshot.rows.entities[eid];
-                let val = entity_json_cache.entry(eid).or_insert_with(|| entity_enrichment_json(eid, ent, &entity_services)).clone();
+                let idx = ensure_entity_view(eid, ent, &entity_services, &mut views, &mut view_idx);
                 if matches!(ent.class.as_str(), "container" | "workload" | "namespace")
                     && let Some(cluster) = ent.attrs.get("cluster")
                 {
-                    entries.insert(format!("{cluster}|{ip}"), val);
+                    entries.insert(format!("{cluster}|{ip}"), idx);
                 } else {
-                    entries.insert((*ip).to_owned(), val);
+                    entries.insert((*ip).to_owned(), idx);
                 }
             }
 
             for (&eid, fqdns) in &entity_fqdns {
                 let ent = &snapshot.rows.entities[eid];
-                let val = entity_json_cache.entry(eid).or_insert_with(|| entity_enrichment_json(eid, ent, &entity_services));
+                let idx = ensure_entity_view(eid, ent, &entity_services, &mut views, &mut view_idx);
                 for fqdn in fqdns {
-                    entries.insert(format!("host|{fqdn}"), val.clone());
+                    entries.insert(format!("host|{fqdn}"), idx);
                 }
             }
 
@@ -215,31 +240,32 @@ pub fn compile_bundle(
                 if parsed_ports.is_empty() {
                     continue;
                 }
-                let val = entity_json_cache.entry(eid).or_insert_with(|| entity_enrichment_json(eid, ent, &entity_services));
+                let idx = ensure_entity_view(eid, ent, &entity_services, &mut views, &mut view_idx);
                 for ip in ips {
                     if ip_to_entities.get(ip).is_some_and(|owners| owners.len() == 1) {
                         for (proto, port) in &parsed_ports {
-                            entries.insert(format!("destination|{proto}|{ip}|{port}"), val.clone());
+                            entries.insert(format!("destination|{proto}|{ip}|{port}"), idx);
                         }
                     }
                 }
             }
 
             let entry_count = entries.len();
-            let payload = serde_json::json!({
-                "__cadastrum_metadata__": {
-                    "schema": "cadastrum-enrichment-v1",
-                    "bundle": cfg.name,
-                    "generation": generation,
-                    "generated_at": now_rfc3339,
-                    "expires_at": expires_rfc3339,
-                    "entry_count": entry_count,
-                    "suppressed_ambiguous_ips": suppressed_ambiguous_ips,
-                    "sources": present_sources,
+            let payload = JsonV1Payload {
+                metadata: JsonV1Metadata {
+                    bundle: cfg.name.as_str(),
+                    entry_count,
+                    expires_at: expires_rfc3339,
+                    generated_at: now_rfc3339,
+                    generation,
+                    schema: "cadastrum-enrichment-v1",
+                    sources: &present_sources,
+                    suppressed_ambiguous_ips,
                 },
-                "entries": entries,
-            });
-            let bytes = serde_json::to_vec_pretty(&payload)?;
+                entries: EntriesMap { entries: &entries, views: &views },
+            };
+            let mut bytes = Vec::with_capacity(entry_count * 256 + 512);
+            serde_json::to_writer_pretty(&mut bytes, &payload)?;
             let sha256 = hex::encode(Sha256::digest(&bytes));
             Ok(CompiledBundle {
                 name: cfg.name.clone(),
@@ -257,20 +283,84 @@ pub fn compile_bundle(
     }
 }
 
-fn entity_enrichment_json(eid: &str, ent: &cadastrum_core::EntityRow, entity_services: &HashMap<&str, Vec<&str>>) -> serde_json::Value {
-    serde_json::json!({
-        "entity_id": eid,
-        "name": ent.name,
-        "class": ent.class,
-        "owner_group": ent.owner_group,
-        "org_path": ent.org_path,
-        "services": entity_services.get(eid).cloned().unwrap_or_default(),
-        "attrs": ent.attrs,
-    })
+#[derive(Serialize)]
+struct EntityEnrichmentRef<'a> {
+    attrs: &'a BTreeMap<String, String>,
+    class: &'a str,
+    entity_id: &'a str,
+    name: &'a str,
+    org_path: &'a [String],
+    owner_group: Option<&'a str>,
+    services: &'a [&'a str],
 }
 
-fn csv_escape(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_owned() }
+fn ensure_entity_view<'a>(
+    eid: &'a str,
+    ent: &'a cadastrum_core::EntityRow,
+    entity_services: &'a HashMap<&'a str, Vec<&'a str>>,
+    views: &mut Vec<EntityEnrichmentRef<'a>>,
+    view_idx: &mut HashMap<&'a str, usize>,
+) -> usize {
+    if let Some(&idx) = view_idx.get(eid) {
+        return idx;
+    }
+    let idx = views.len();
+    views.push(EntityEnrichmentRef {
+        attrs: &ent.attrs,
+        class: ent.class.as_str(),
+        entity_id: eid,
+        name: ent.name.as_str(),
+        org_path: ent.org_path.as_slice(),
+        owner_group: ent.owner_group.as_deref(),
+        services: entity_services.get(eid).map(Vec::as_slice).unwrap_or(&[]),
+    });
+    view_idx.insert(eid, idx);
+    idx
+}
+
+struct EntriesMap<'a, 'b> {
+    entries: &'b BTreeMap<String, usize>,
+    views: &'b [EntityEnrichmentRef<'a>],
+}
+
+impl Serialize for EntriesMap<'_, '_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.entries.iter().map(|(k, &idx)| (k.as_str(), &self.views[idx])))
+    }
+}
+
+#[derive(Serialize)]
+struct JsonV1Metadata<'a> {
+    bundle: &'a str,
+    entry_count: usize,
+    expires_at: &'a str,
+    generated_at: &'a str,
+    generation: i64,
+    schema: &'static str,
+    sources: &'a BTreeSet<&'a str>,
+    suppressed_ambiguous_ips: usize,
+}
+
+#[derive(Serialize)]
+struct JsonV1Payload<'a, 'b> {
+    #[serde(rename = "__cadastrum_metadata__")]
+    metadata: JsonV1Metadata<'a>,
+    entries: EntriesMap<'a, 'b>,
+}
+
+fn push_csv_escaped(out: &mut String, s: &str) {
+    if s.contains([',', '"', '\n', '\r']) {
+        out.push('"');
+        for ch in s.chars() {
+            if ch == '"' {
+                out.push('"');
+            }
+            out.push(ch);
+        }
+        out.push('"');
+    } else {
+        out.push_str(s);
+    }
 }
 
 /// Writes the compiled bundle and its `.meta.json` sidecar atomically on the same filesystem.

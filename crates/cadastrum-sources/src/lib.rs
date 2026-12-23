@@ -149,6 +149,36 @@ mod tests {
         assert_eq!(entity.grp.as_deref(), Some("team-payments"));
         assert_eq!(entity.org_path, vec!["Prod", "Payments"]);
         assert!(aliases.iter().any(|a| a.kind == "fqdn" && a.alias == "app01.example.internal"));
+
+        // Verify bulk in-memory transitive group resolution (including cyclic group nesting).
+        let mut ent = entity;
+        ent.grp = None;
+        ent.attrs.remove("ldap_groups");
+        let mut entities = vec![ent];
+        let groups = vec![
+            ldap3::SearchEntry {
+                dn: "CN=grp-direct,OU=Groups,DC=example,DC=internal".into(),
+                attrs: HashMap::from([
+                    ("cn".into(), vec!["grp-direct".into()]),
+                    (
+                        "member".into(),
+                        vec!["CN=app01,OU=Payments,OU=Prod,DC=example,DC=internal".into(), "CN=team-parent,OU=Groups,DC=example,DC=internal".into()],
+                    ),
+                ]),
+                bin_attrs: HashMap::new(),
+            },
+            ldap3::SearchEntry {
+                dn: "CN=team-parent,OU=Groups,DC=example,DC=internal".into(),
+                attrs: HashMap::from([
+                    ("cn".into(), vec!["team-parent".into()]),
+                    ("uniqueMember".into(), vec!["CN=grp-direct,OU=Groups,DC=example,DC=internal".into()]),
+                ]),
+                bin_attrs: HashMap::new(),
+            },
+        ];
+        ldap::apply_group_memberships(&mut entities, &groups, true, Some("team-"));
+        assert_eq!(entities[0].grp.as_deref(), Some("team-parent"));
+        assert_eq!(entities[0].attrs.get("ldap_groups").map(String::as_str), Some("grp-direct,team-parent"));
     }
 
     #[tokio::test]
