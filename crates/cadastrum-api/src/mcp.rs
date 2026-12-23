@@ -3,7 +3,7 @@
 //!
 //! Strictly read-only: exposes zero mutation tools.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use cadastrum_store::{EntityFilter, Store};
 use serde::{Deserialize, Serialize};
@@ -221,14 +221,21 @@ async fn call_tool(store: &Store, name: &str, args: &Value) -> Result<Value, Str
                 return Err(format!("service '{svc_query}' not found"));
             };
             let member_entities: Vec<&String> = snap.rows.entity_services.iter().filter(|(_, s)| s == sid).map(|(e, _)| e).collect();
-            let member_set: HashSet<&str> = member_entities.iter().map(|s| s.as_str()).collect();
             let child_services: Vec<&String> =
                 snap.rows.services.iter().filter(|(_, s)| s.parent_id.as_deref() == Some(sid.as_str())).map(|(id, _)| id).collect();
-            let edges: Vec<Value> = snap
-                .rows
-                .edges
-                .iter()
-                .filter(|edge| member_set.contains(edge.from_id.as_str()) || member_set.contains(edge.to_id.as_str()))
+            let edges_by_from = cached.edges_by_from();
+            let edges_by_to = cached.edges_by_to();
+            let mut matched_edges: BTreeSet<&cadastrum_core::EdgeRow> = BTreeSet::new();
+            for eid in &member_entities {
+                if let Some(out_edges) = edges_by_from.get(eid.as_str()) {
+                    matched_edges.extend(out_edges.iter());
+                }
+                if let Some(in_edges) = edges_by_to.get(eid.as_str()) {
+                    matched_edges.extend(in_edges.iter());
+                }
+            }
+            let edges: Vec<Value> = matched_edges
+                .into_iter()
                 .map(|edge| json!({ "from_id": edge.from_id, "to_id": edge.to_id, "kind": edge.kind, "source": edge.source }))
                 .collect();
             Ok(json!({

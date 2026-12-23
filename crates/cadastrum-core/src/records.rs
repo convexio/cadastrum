@@ -194,14 +194,29 @@ enum OwnedNdjsonLine {
     Maintenance(MaintenanceRecord),
 }
 
+fn is_trimmed_lowercase_ascii(s: &str) -> bool {
+    !s.is_empty() && s.trim().len() == s.len() && s.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+}
+
+fn normalize_lower_in_place(s: &mut String) {
+    let trimmed = s.trim();
+    if trimmed.len() == s.len() && trimmed.bytes().all(|b| b.is_ascii()) {
+        s.make_ascii_lowercase();
+    } else if trimmed.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+        *s = trimmed.to_owned();
+    } else {
+        *s = trimmed.to_lowercase();
+    }
+}
+
 impl Import {
     /// Normalizes all aliases (lower-cased, trimmed, deduplicated, auto-deriving short
     /// `host` aliases from `fqdn` aliases) and sorts every collection into canonical order.
     pub fn normalize(&mut self) {
         let mut derived_hosts = Vec::new();
         for a in &mut self.aliases {
-            a.alias = a.alias.trim().to_lowercase();
-            a.kind = a.kind.trim().to_lowercase();
+            normalize_lower_in_place(&mut a.alias);
+            normalize_lower_in_place(&mut a.kind);
             if a.kind == "fqdn"
                 && let Some((short, _)) = a.alias.split_once('.')
                 && !short.is_empty()
@@ -213,7 +228,7 @@ impl Import {
         self.aliases.retain(|a| !a.alias.is_empty());
 
         for a in &mut self.service_aliases {
-            a.alias = a.alias.trim().to_lowercase();
+            normalize_lower_in_place(&mut a.alias);
         }
         self.service_aliases.retain(|a| !a.alias.is_empty());
 
@@ -239,39 +254,121 @@ impl Import {
         self.maintenance.dedup();
     }
 
-    /// Serializes the normalized import into canonical NDJSON bytes and computes its SHA-256 digest.
-    pub fn to_canonical_ndjson(&self) -> Result<(Vec<u8>, [u8; 32]), serde_json::Error> {
-        let mut copy = self.clone();
-        copy.normalize();
-        let mut buf = Vec::new();
+    /// Fast O(N) check verifying whether this import is already in canonical normalized form.
+    pub fn is_normalized(&self) -> bool {
+        if !self.entities.windows(2).all(|w| w[0].id < w[1].id) {
+            return false;
+        }
+        if !self.aliases.windows(2).all(|w| w[0] < w[1]) {
+            return false;
+        }
+        if !self.edges.windows(2).all(|w| (&w[0].from_id, &w[0].to_id, &w[0].kind) < (&w[1].from_id, &w[1].to_id, &w[1].kind)) {
+            return false;
+        }
+        if !self.services.windows(2).all(|w| w[0].id < w[1].id) {
+            return false;
+        }
+        if !self.service_aliases.windows(2).all(|w| w[0] < w[1]) {
+            return false;
+        }
+        if !self.entity_services.windows(2).all(|w| w[0] < w[1]) {
+            return false;
+        }
+        if !self.maintenance.windows(2).all(|w| w[0] < w[1]) {
+            return false;
+        }
+        for a in &self.service_aliases {
+            if !is_trimmed_lowercase_ascii(&a.alias) && (a.alias.is_empty() || a.alias != a.alias.trim().to_lowercase()) {
+                return false;
+            }
+        }
+        for a in &self.aliases {
+            if !is_trimmed_lowercase_ascii(&a.alias) && (a.alias.is_empty() || a.alias != a.alias.trim().to_lowercase()) {
+                return false;
+            }
+            if !is_trimmed_lowercase_ascii(&a.kind) && a.kind != a.kind.trim().to_lowercase() {
+                return false;
+            }
+            if a.kind == "fqdn"
+                && let Some((short, _)) = a.alias.split_once('.')
+                && !short.is_empty()
+                && self
+                    .aliases
+                    .binary_search_by(|cand| {
+                        cand.entity_id
+                            .as_str()
+                            .cmp(a.entity_id.as_str())
+                            .then_with(|| cand.alias.as_str().cmp(short))
+                            .then_with(|| cand.kind.as_str().cmp("host"))
+                    })
+                    .is_err()
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn write_canonical_ndjson_assuming_normalized(&self) -> Result<(Vec<u8>, [u8; 32]), serde_json::Error> {
+        let est_cap = self.entities.len() * 256
+            + self.aliases.len() * 96
+            + self.edges.len() * 128
+            + self.services.len() * 192
+            + self.service_aliases.len() * 64
+            + self.entity_services.len() * 64
+            + self.maintenance.len() * 128;
+        let mut buf = Vec::with_capacity(est_cap);
         let mut write_line = |line: NdjsonLine<'_>| -> Result<(), serde_json::Error> {
             serde_json::to_writer(&mut buf, &line)?;
             buf.push(b'\n');
             Ok(())
         };
-        for item in &copy.entities {
+        for item in &self.entities {
             write_line(NdjsonLine::Entity(item))?;
         }
-        for item in &copy.aliases {
+        for item in &self.aliases {
             write_line(NdjsonLine::Alias(item))?;
         }
-        for item in &copy.edges {
+        for item in &self.edges {
             write_line(NdjsonLine::Edge(item))?;
         }
-        for item in &copy.services {
+        for item in &self.services {
             write_line(NdjsonLine::Service(item))?;
         }
-        for item in &copy.service_aliases {
+        for item in &self.service_aliases {
             write_line(NdjsonLine::ServiceAlias(item))?;
         }
-        for item in &copy.entity_services {
+        for item in &self.entity_services {
             write_line(NdjsonLine::EntityService(item))?;
         }
-        for item in &copy.maintenance {
+        for item in &self.maintenance {
             write_line(NdjsonLine::Maintenance(item))?;
         }
         let digest: [u8; 32] = Sha256::digest(&buf).into();
         Ok((buf, digest))
+    }
+
+    /// Serializes the normalized import into canonical NDJSON bytes and computes its SHA-256 digest.
+    pub fn to_canonical_ndjson(&self) -> Result<(Vec<u8>, [u8; 32]), serde_json::Error> {
+        if self.is_normalized() {
+            return self.write_canonical_ndjson_assuming_normalized();
+        }
+        let mut copy = self.clone();
+        copy.normalize();
+        copy.write_canonical_ndjson_assuming_normalized()
+    }
+
+    /// Normalizes and serializes this import, returning the NDJSON bytes, SHA-256 digest,
+    /// and a normalized owned copy (reusing `self` without re-normalizing when already canonical).
+    pub fn to_canonical_ndjson_and_normalized(&self) -> Result<(Vec<u8>, [u8; 32], Self), serde_json::Error> {
+        if self.is_normalized() {
+            let (buf, digest) = self.write_canonical_ndjson_assuming_normalized()?;
+            return Ok((buf, digest, self.clone()));
+        }
+        let mut copy = self.clone();
+        copy.normalize();
+        let (buf, digest) = copy.write_canonical_ndjson_assuming_normalized()?;
+        Ok((buf, digest, copy))
     }
 
     /// Deserializes an import from canonical NDJSON bytes.

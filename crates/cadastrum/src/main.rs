@@ -222,25 +222,35 @@ async fn run(cli: Cli) -> Result<(), (u8, String)> {
                 store: store.clone(),
                 metrics: Arc::new(Metrics::new()),
             };
-            for s in cfg.sources.iter().filter(|s| s.enabled && s.kind != cadastrum_core::SourceKind::Push) {
-                if let Some(ref only) = source
-                    && &s.name != only
-                {
-                    continue;
-                }
-                let cursor = store.get_cursor(&s.name).await.map_err(|e| (1, e.to_string()))?;
-                match fetch_source(s, cursor.as_ref().map(|c| c.cursor_value.as_str())).await {
-                    Ok(out) => {
-                        let _ = store.record_import(&s.name, s.kind.as_str(), &out.import, &s.guards).await.map_err(|e| (1, e.to_string()))?;
-                        if let Some(next) = out.next_cursor {
-                            store.set_cursor(&s.name, &next).await.map_err(|e| (1, e.to_string()))?;
+            let targets: Vec<_> = cfg
+                .sources
+                .iter()
+                .filter(|s| s.enabled && s.kind != cadastrum_core::SourceKind::Push && source.as_ref().is_none_or(|only| &s.name == only))
+                .cloned()
+                .collect();
+            let mut set = tokio::task::JoinSet::new();
+            for s in targets {
+                let store = store.clone();
+                set.spawn(async move {
+                    let cursor = store.get_cursor(&s.name).await.map_err(|e| (1u8, e.to_string()))?;
+                    match fetch_source(&s, cursor.as_ref().map(|c| c.cursor_value.as_str())).await {
+                        Ok(out) => {
+                            let _ = store.record_import(&s.name, s.kind.as_str(), &out.import, &s.guards).await.map_err(|e| (1u8, e.to_string()))?;
+                            if let Some(next) = out.next_cursor {
+                                store.set_cursor(&s.name, &next).await.map_err(|e| (1u8, e.to_string()))?;
+                            }
+                            Ok(())
+                        }
+                        Err(err) => {
+                            let _ = store.record_failed_import(&s.name, s.kind.as_str(), &err.to_string()).await;
+                            eprintln!("warning: source '{}' failed: {err}", s.name);
+                            Ok(())
                         }
                     }
-                    Err(err) => {
-                        let _ = store.record_failed_import(&s.name, s.kind.as_str(), &err.to_string()).await;
-                        eprintln!("warning: source '{}' failed: {err}", s.name);
-                    }
-                }
+                });
+            }
+            while let Some(res) = set.join_next().await {
+                res.map_err(|e| (1u8, e.to_string()))??;
             }
             let merge_out = reconcile_and_publish(&state).await.map_err(|e| (1, e))?;
             println!("{}", format_sync_output(cli.output, &merge_out));

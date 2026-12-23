@@ -23,7 +23,7 @@ use cadastrum_store::{CachedArtifact, EntityFilter, ImportOutcome, MergeOutcome,
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
 use jiff::Timestamp;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use tower::Service;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -379,39 +379,66 @@ pub async fn export_excubio_snapshot(State(state): State<AppState>, headers: Hea
             let built = cached.get_or_try_artifact("excubio", fmt_key, || -> Result<CachedArtifact, String> {
                 let snap = &cached.snapshot;
                 if want_zstd {
-                    let mut buf = Vec::with_capacity(snap.rows.entities.len() * 256);
+                    #[derive(Serialize)]
+                    struct ExcubioEntityLine<'a> {
+                        k: &'static str,
+                        id: &'a str,
+                        v: &'a cadastrum_core::EntityRow,
+                    }
+                    #[derive(Serialize)]
+                    struct ExcubioAliasLine<'a> {
+                        k: &'static str,
+                        entity_id: &'a str,
+                        alias: &'a str,
+                        kind: &'a str,
+                    }
+                    #[derive(Serialize)]
+                    struct ExcubioEdgeLine<'a> {
+                        k: &'static str,
+                        v: &'a cadastrum_core::EdgeRow,
+                    }
+                    #[derive(Serialize)]
+                    struct ExcubioServiceLine<'a> {
+                        k: &'static str,
+                        id: &'a str,
+                        v: &'a cadastrum_core::ServiceRow,
+                    }
+
+                    let mut buf = Vec::with_capacity(snap.rows.entities.len() * 256 + snap.rows.aliases.len() * 80);
                     for (id, e) in &snap.rows.entities {
-                        if serde_json::to_writer(&mut buf, &serde_json::json!({ "k": "entity", "id": id, "v": e })).is_ok() {
+                        if serde_json::to_writer(&mut buf, &ExcubioEntityLine { k: "entity", id, v: e }).is_ok() {
                             buf.push(b'\n');
                         }
                     }
                     for ((alias, eid), kind) in &snap.rows.aliases {
-                        if serde_json::to_writer(&mut buf, &serde_json::json!({ "k": "alias", "entity_id": eid, "alias": alias, "kind": kind })).is_ok() {
+                        if serde_json::to_writer(&mut buf, &ExcubioAliasLine { k: "alias", entity_id: eid, alias, kind }).is_ok() {
                             buf.push(b'\n');
                         }
                     }
                     for edge in &snap.rows.edges {
-                        if serde_json::to_writer(&mut buf, &serde_json::json!({ "k": "edge", "v": edge })).is_ok() {
+                        if serde_json::to_writer(&mut buf, &ExcubioEdgeLine { k: "edge", v: edge }).is_ok() {
                             buf.push(b'\n');
                         }
                     }
                     for (id, svc) in &snap.rows.services {
-                        if serde_json::to_writer(&mut buf, &serde_json::json!({ "k": "service", "id": id, "v": svc })).is_ok() {
+                        if serde_json::to_writer(&mut buf, &ExcubioServiceLine { k: "service", id, v: svc }).is_ok() {
                             buf.push(b'\n');
                         }
                     }
                     if buf.ends_with(b"\n") {
                         buf.pop();
                     }
-                    let compressed = zstd::bulk::compress(&buf, 3).map_err(|e| e.to_string())?;
+                    let compressed = zstd::bulk::compress(&buf, 1).map_err(|e| e.to_string())?;
                     Ok(CachedArtifact { etag: etag.clone(), content_type: "application/x-ndjson+zstd".into(), sha256: None, bytes: Bytes::from(compressed) })
                 } else {
-                    let payload = serde_json::json!({
-                        "snapshot": &cached.meta,
-                        "rows": &snap.rows,
-                        "records": &snap.records,
-                        "report": &snap.report,
-                    });
+                    #[derive(Serialize)]
+                    struct ExcubioSnapshotExport<'a> {
+                        records: &'a [cadastrum_core::EntityRecordProvenance],
+                        report: &'a std::collections::BTreeMap<String, cadastrum_core::SourceReport>,
+                        rows: &'a cadastrum_core::SnapshotRows,
+                        snapshot: &'a cadastrum_store::ActiveSnapshotMeta,
+                    }
+                    let payload = ExcubioSnapshotExport { records: &snap.records, report: &snap.report, rows: &snap.rows, snapshot: &cached.meta };
                     let bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
                     Ok(CachedArtifact { etag: etag.clone(), content_type: "application/json; charset=utf-8".into(), sha256: None, bytes: Bytes::from(bytes) })
                 }

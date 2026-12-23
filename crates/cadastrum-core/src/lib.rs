@@ -20,7 +20,7 @@ pub use config::{
 pub use graph::{BlastRadius, ProbableCause, SubgraphNode, TopologyGraph, TopologySubgraph};
 pub use merge::{
     DriftDiff, EdgeRow, EntityRecordProvenance, EntityRow, GuardError, MaintenanceRow, MergeError, MergedSnapshot, QualityIssue, QualityIssueKind, ServiceRow,
-    SnapshotRows, SourceImport, SourceReport, evaluate_import_guards, evaluate_snapshot_guards, maintenance_id, merge, qualified,
+    SnapshotRows, SourceImport, SourceReport, evaluate_import_guards, evaluate_snapshot_guards, maintenance_id, merge, merge_with_prior_refs, qualified,
 };
 pub use model::{BlastGuards, ReconcileModel};
 pub use records::{AliasRecord, EdgeRecord, EntityRecord, EntityServiceRecord, EntityState, Import, MaintenanceRecord, ServiceAliasRecord, ServiceRecord};
