@@ -22,6 +22,32 @@ skills = [
 ]
 architecture = "docs/architecture.md"
 
+[release]
+strategy = "git_tag"
+artifact_kind = "oci_tag"
+release_tag_prefix = "v"
+oci_tag_strip_v = true
+min_warrant = "fix_or_feat"
+# Append a section to the root CHANGELOG.md for each release.
+notes_mode = "changelog_md"
+version_files = [
+  "Cargo.toml", # workspace.package.version, inherited by every crates/*/Cargo.toml
+  "charts/cadastrum/Chart.yaml", # version and appVersion
+  "docs/openapi.yaml", # info.version
+  "web/package.json",
+  "site/package.json",
+]
+# Forward only. Check SQLx checksum drift on pre-tag installs and freeze
+# 0001_initial.sql at publication.
+migrations_dir = "crates/cadastrum-store/migrations/"
+# The mirrored tag publishes the distroless OCI image and Helm OCI chart
+# to the same channel. The docs image is promoted separately on main.
+channels = ["ghcr"]
+verify_command = "mise run check && bash scripts/check-public-hygiene.sh && ci-kit repo-lint --root . && bash scripts/chart-check"
+# Before tagging, require green checks with schemas available, closure of
+# P1 #6, #7 and #8, zero High or Critical CVEs in fresh Rust, npm and
+# container scans, and human CODEOWNERS authorization for the final tree.
+
 [[modules]]
 slug = "catalog-core"
 code_paths = [
