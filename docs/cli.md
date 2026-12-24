@@ -24,7 +24,7 @@ does not read a configuration file. Brackets indicate optional arguments.
 
 | Command and arguments | Config | Effect |
 | --- | --- | --- |
-| `serve [--migrate]` | Required | Apply migrations at startup (enabled by default), start the HTTP or HTTPS server and schedule pull syncs. |
+| `serve [--migrate[=true\|false]]` | Required | Start the HTTP or HTTPS server and schedule pull syncs. Migrations run at startup by default. Use `--migrate=false` to skip them. |
 | `migrate` | Required | Apply PostgreSQL migrations for the `cadastrum` schema and `catalog_v1` views, then exit. |
 | `sync [--source NAME]` | Required | Apply migrations, fetch enabled pull sources once and reconcile accepted imports. The filter limits fetching to one source. |
 | `push --source NAME --file PATH [--server URL] [--token-file PATH]` | — | Send a canonical `Import` JSON document to `POST /api/v1/ingest/{source}`. Use `--file -` for standard input. Supply a server and an ingester token as described below. |
