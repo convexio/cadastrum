@@ -2,7 +2,8 @@
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { Badge } from '@convexio/ui/badge';
-	import { DataTable, type TableColumn } from '@convexio/ui/data-table';
+	import { DataGrid, renderSnippet, type GridColumn } from '@convexio/ui/data-grid';
+	import { agent } from '@convexio/ui/data-grid/features';
 	import { api, type Schemas } from '#lib/api/client';
 	import { formatCount, formatTimestamp } from '#lib/format';
 
@@ -11,12 +12,33 @@
 	let loading = $state(true);
 	let errorMsg = $state<string | null>(null);
 
-	const importColumns: TableColumn<Schemas['ImportSummaryDto']>[] = [
-		{ id: 'source', header: 'Source', rowHeader: true, class: 'font-medium' },
-		{ id: 'source_kind', header: 'Connector' },
-		{ id: 'state', header: 'State' },
-		{ id: 'entities', header: 'Entities', align: 'end' },
-		{ id: 'finished_at', header: 'Finished' }
+	const importColumns: GridColumn<Schemas['ImportSummaryDto']>[] = [
+		{ id: 'source', field: 'source', header: 'Source', rowHeader: true, cellClass: 'font-medium', flex: 2 },
+		{ id: 'source_kind', field: 'source_kind', header: 'Connector', flex: 1 },
+		{
+			id: 'state',
+			field: 'state',
+			header: 'State',
+			flex: 1,
+			cell: ({ row }) => renderSnippet(stateCell, row.original)
+		},
+		{
+			id: 'entities',
+			fieldFn: (row) => countFromJson(row.counts, 'entities'),
+			header: 'Entities',
+			align: 'right',
+			cellClass: 'tabular-nums',
+			flex: 1,
+			formatter: ({ value }) => formatCount(Number(value ?? 0))
+		},
+		{
+			id: 'finished_at',
+			field: 'finished_at',
+			header: 'Finished',
+			cellClass: 'font-mono text-xs',
+			flex: 1.5,
+			formatter: ({ row }) => formatTimestamp(row.original.finished_at)
+		}
 	];
 
 	function countFromJson(obj: unknown, key: string): number {
@@ -98,23 +120,29 @@
 			{#if imports.length === 0}
 				<p class="text-sm text-muted-foreground">No source imports recorded yet.</p>
 			{:else}
-				<!-- eslint-disable-next-line ops-svelte/list-needs-toolbar-or-pagination -- bounded overview summary of last 25 imports -->
-				<DataTable rows={imports} columns={importColumns} getRowId={(row) => row.id} label="Recent source imports" testid="imports-table">
-					{#snippet cell(row, col, text)}
-						{#if col.id === 'state'}
-							<Badge variant={row.state === 'accepted' || row.state === 'unchanged' ? 'secondary' : 'destructive'}>
-								{row.state}
-							</Badge>
-						{:else if col.id === 'entities'}
-							<span class="tabular-nums">{formatCount(countFromJson(row.counts, 'entities'))}</span>
-						{:else if col.id === 'finished_at'}
-							<span class="font-mono text-xs">{formatTimestamp(row.finished_at)}</span>
-						{:else}
-							{text}
-						{/if}
-					{/snippet}
-				</DataTable>
+				<div class="overflow-hidden rounded border border-border bg-card">
+					<DataGrid
+						data={imports}
+						columns={importColumns}
+						getRowId={(row) => row.id}
+						ariaLabel="Recent source imports"
+						testid="imports-table"
+						fitColumns
+						rowHeight={36}
+						virtualization={false}
+						containerHeight="auto"
+						selectionMode="none"
+						filterMode="none"
+						features={[agent]}
+					/>
+				</div>
 			{/if}
 		</section>
 	{/if}
 </div>
+
+{#snippet stateCell(row: Schemas['ImportSummaryDto'])}
+	<Badge variant={row.state === 'accepted' || row.state === 'unchanged' ? 'secondary' : 'destructive'}>
+		{row.state}
+	</Badge>
+{/snippet}

@@ -3,7 +3,8 @@
 	import { resolve } from '$app/paths';
 	import { Badge } from '@convexio/ui/badge';
 	import { Button } from '@convexio/ui/button';
-	import { DataTable, type TableColumn } from '@convexio/ui/data-table';
+	import { DataGrid, renderSnippet, type GridColumn } from '@convexio/ui/data-grid';
+	import { agent } from '@convexio/ui/data-grid/features';
 	import { api, type Schemas } from '#lib/api/client';
 	import SnapshotTrendChart from '#lib/components/SnapshotTrendChart.svelte';
 	import { formatCount, formatTimestamp } from '#lib/format';
@@ -22,20 +23,77 @@
 		return typeof val === 'number' ? val : 0;
 	}
 
-	const columns: TableColumn<Schemas['SnapshotSummaryDto']>[] = [
-		{ id: 'number', header: 'Snapshot', rowHeader: true, class: 'font-mono text-xs' },
-		{ id: 'state', header: 'State' },
-		{ id: 'entities', header: 'Entities', align: 'end' },
-		{ id: 'drifts', header: 'Drifts', align: 'end' },
-		{ id: 'activated_at', header: 'Activated', class: 'font-mono text-xs' }
+	const columns: GridColumn<Schemas['SnapshotSummaryDto']>[] = [
+		{
+			id: 'number',
+			field: 'number',
+			header: 'Snapshot',
+			rowHeader: true,
+			cellClass: 'font-mono text-xs',
+			flex: 1,
+			formatter: ({ row }) => `#${formatCount(row.original.number)}`
+		},
+		{
+			id: 'state',
+			field: 'state',
+			header: 'State',
+			flex: 1,
+			cell: ({ row }) => renderSnippet(snapshotStateCell, row.original)
+		},
+		{
+			id: 'entities',
+			fieldFn: (row) => countFromJson(row.counts, 'entities'),
+			header: 'Entities',
+			align: 'right',
+			cellClass: 'tabular-nums',
+			flex: 1,
+			formatter: ({ value }) => formatCount(Number(value ?? 0))
+		},
+		{
+			id: 'drifts',
+			fieldFn: (row) => countFromJson(row.counts, 'drifts'),
+			header: 'Drifts',
+			align: 'right',
+			cellClass: 'tabular-nums',
+			flex: 1,
+			formatter: ({ value }) => formatCount(Number(value ?? 0))
+		},
+		{
+			id: 'activated_at',
+			field: 'activated_at',
+			header: 'Activated',
+			cellClass: 'font-mono text-xs',
+			flex: 1.5,
+			formatter: ({ row }) => formatTimestamp(row.original.activated_at)
+		}
 	];
 
-	const diffColumns: TableColumn<Schemas['EntityDiffEntryDto']>[] = [
-		{ id: 'entity_id', header: 'Entity ID', rowHeader: true, class: 'font-mono text-xs' },
-		{ id: 'name', header: 'Name' },
-		{ id: 'class', header: 'Class' },
-		{ id: 'changed_fields', header: 'Changed Fields', class: 'font-mono text-xs' }
-	];
+	function makeDiffColumns(linkEntity: boolean, showChangedFields: boolean): GridColumn<Schemas['EntityDiffEntryDto']>[] {
+		return [
+			{
+				id: 'entity_id',
+				field: 'entity_id',
+				header: 'Entity ID',
+				rowHeader: true,
+				cellClass: 'font-mono text-xs',
+				flex: 1.5,
+				...(linkEntity ? { cell: ({ row }) => renderSnippet(entityLinkCell, row.original.entity_id) } : {})
+			},
+			{ id: 'name', field: 'name', header: 'Name', flex: 1.5 },
+			{ id: 'class', field: 'class', header: 'Class', flex: 1 },
+			{
+				id: 'changed_fields',
+				fieldFn: (row) => (showChangedFields ? row.changed_fields.join(', ') : '—'),
+				header: 'Changed Fields',
+				cellClass: 'font-mono text-xs',
+				flex: 1.5
+			}
+		];
+	}
+
+	const addedDiffColumns = makeDiffColumns(true, false);
+	const updatedDiffColumns = makeDiffColumns(true, true);
+	const removedDiffColumns = makeDiffColumns(false, false);
 
 	async function runDiff(event?: SubmitEvent) {
 		event?.preventDefault();
@@ -150,52 +208,66 @@
 			{#if diff.added.length > 0}
 				<div class="space-y-2">
 					<h2 class="text-sm font-semibold">Added Entities ({formatCount(diff.added.length)})</h2>
-					<!-- eslint-disable-next-line ops-svelte/list-needs-toolbar-or-pagination -- bounded diff section -->
-					<DataTable rows={diff.added} columns={diffColumns} getRowId={(r) => r.entity_id} label="Added entities" testid="diff-added-table">
-						{#snippet cell(row, col, text)}
-							{#if col.id === 'entity_id'}
-								<a href={resolve('/entities/[id]', { id: row.entity_id })} class="underline underline-offset-2 hover:text-primary">{row.entity_id}</a>
-							{:else if col.id === 'changed_fields'}
-								—
-							{:else}
-								{text}
-							{/if}
-						{/snippet}
-					</DataTable>
+					<div class="overflow-hidden rounded border border-border bg-card">
+						<DataGrid
+							data={diff.added}
+							columns={addedDiffColumns}
+							getRowId={(r) => r.entity_id}
+							ariaLabel="Added entities"
+							testid="diff-added-table"
+							fitColumns
+							rowHeight={36}
+							virtualization={false}
+							containerHeight="auto"
+							selectionMode="none"
+							filterMode="none"
+							features={[agent]}
+						/>
+					</div>
 				</div>
 			{/if}
 
 			{#if diff.updated.length > 0}
 				<div class="space-y-2">
 					<h2 class="text-sm font-semibold">Updated Entities ({formatCount(diff.updated.length)})</h2>
-					<!-- eslint-disable-next-line ops-svelte/list-needs-toolbar-or-pagination -- bounded diff section -->
-					<DataTable rows={diff.updated} columns={diffColumns} getRowId={(r) => r.entity_id} label="Updated entities" testid="diff-updated-table">
-						{#snippet cell(row, col, text)}
-							{#if col.id === 'entity_id'}
-								<a href={resolve('/entities/[id]', { id: row.entity_id })} class="underline underline-offset-2 hover:text-primary">{row.entity_id}</a>
-							{:else if col.id === 'changed_fields'}
-								{row.changed_fields.join(', ')}
-							{:else}
-								{text}
-							{/if}
-						{/snippet}
-					</DataTable>
+					<div class="overflow-hidden rounded border border-border bg-card">
+						<DataGrid
+							data={diff.updated}
+							columns={updatedDiffColumns}
+							getRowId={(r) => r.entity_id}
+							ariaLabel="Updated entities"
+							testid="diff-updated-table"
+							fitColumns
+							rowHeight={36}
+							virtualization={false}
+							containerHeight="auto"
+							selectionMode="none"
+							filterMode="none"
+							features={[agent]}
+						/>
+					</div>
 				</div>
 			{/if}
 
 			{#if diff.removed.length > 0}
 				<div class="space-y-2">
 					<h2 class="text-sm font-semibold">Removed Entities ({formatCount(diff.removed.length)})</h2>
-					<!-- eslint-disable-next-line ops-svelte/list-needs-toolbar-or-pagination -- bounded diff section -->
-					<DataTable rows={diff.removed} columns={diffColumns} getRowId={(r) => r.entity_id} label="Removed entities" testid="diff-removed-table">
-						{#snippet cell(_row, col, text)}
-							{#if col.id === 'changed_fields'}
-								—
-							{:else}
-								{text}
-							{/if}
-						{/snippet}
-					</DataTable>
+					<div class="overflow-hidden rounded border border-border bg-card">
+						<DataGrid
+							data={diff.removed}
+							columns={removedDiffColumns}
+							getRowId={(r) => r.entity_id}
+							ariaLabel="Removed entities"
+							testid="diff-removed-table"
+							fitColumns
+							rowHeight={36}
+							virtualization={false}
+							containerHeight="auto"
+							selectionMode="none"
+							filterMode="none"
+							features={[agent]}
+						/>
+					</div>
 				</div>
 			{/if}
 		</section>
@@ -210,24 +282,30 @@
 		{:else if snapshots.length === 0}
 			<p class="text-sm text-muted-foreground">No snapshots activated yet.</p>
 		{:else}
-			<!-- eslint-disable-next-line ops-svelte/list-needs-toolbar-or-pagination -- bounded history of last 50 snapshots -->
-			<DataTable rows={snapshots} {columns} getRowId={(s) => s.id} label="Snapshot history" testid="snapshots-table">
-				{#snippet cell(row, col, text)}
-					{#if col.id === 'number'}
-						#{formatCount(row.number)}
-					{:else if col.id === 'state'}
-						<Badge variant={row.state === 'active' ? 'secondary' : 'outline'}>{row.state}</Badge>
-					{:else if col.id === 'entities'}
-						<span class="tabular-nums">{formatCount(countFromJson(row.counts, 'entities'))}</span>
-					{:else if col.id === 'drifts'}
-						<span class="tabular-nums">{formatCount(countFromJson(row.counts, 'drifts'))}</span>
-					{:else if col.id === 'activated_at'}
-						{formatTimestamp(row.activated_at)}
-					{:else}
-						{text}
-					{/if}
-				{/snippet}
-			</DataTable>
+			<div class="overflow-hidden rounded border border-border bg-card">
+				<DataGrid
+					data={snapshots}
+					{columns}
+					getRowId={(s) => s.id}
+					ariaLabel="Snapshot history"
+					testid="snapshots-table"
+					fitColumns
+					rowHeight={36}
+					virtualization={false}
+					containerHeight="auto"
+					selectionMode="none"
+					filterMode="none"
+					features={[agent]}
+				/>
+			</div>
 		{/if}
 	</section>
 </div>
+
+{#snippet snapshotStateCell(row: Schemas['SnapshotSummaryDto'])}
+	<Badge variant={row.state === 'active' ? 'secondary' : 'outline'}>{row.state}</Badge>
+{/snippet}
+
+{#snippet entityLinkCell(id: string)}
+	<a href={resolve('/entities/[id]', { id })} class="inline-flex min-h-6 items-center underline underline-offset-2 hover:text-primary">{id}</a>
+{/snippet}

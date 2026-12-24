@@ -5,7 +5,8 @@
 	import { resolve } from '$app/paths';
 	import { Badge } from '@convexio/ui/badge';
 	import { Button } from '@convexio/ui/button';
-	import { DataTable, type TableColumn } from '@convexio/ui/data-table';
+	import { DataGrid, renderSnippet, type GridColumn } from '@convexio/ui/data-grid';
+	import { agent } from '@convexio/ui/data-grid/features';
 	import { Input } from '@convexio/ui/input';
 	import { api, type Schemas } from '#lib/api/client';
 	import { formatCount, formatOrgPath } from '#lib/format';
@@ -19,12 +20,38 @@
 	let classFilter = $state('');
 	let ownerFilter = $state('');
 
-	const columns: TableColumn<Schemas['EntityDto']>[] = [
-		{ id: 'name', header: 'Entity', rowHeader: true, class: 'font-medium' },
-		{ id: 'class', header: 'Class' },
-		{ id: 'state', header: 'State' },
-		{ id: 'owner_group', header: 'Owner Group' },
-		{ id: 'org_path', header: 'Organization' }
+	const columns: GridColumn<Schemas['EntityDto']>[] = [
+		{
+			id: 'name',
+			field: 'name',
+			header: 'Entity',
+			rowHeader: true,
+			cellClass: 'font-medium',
+			flex: 2,
+			cell: ({ row }) => renderSnippet(nameCell, row.original)
+		},
+		{ id: 'class', field: 'class', header: 'Class', flex: 1 },
+		{
+			id: 'state',
+			field: 'state',
+			header: 'State',
+			flex: 1,
+			cell: ({ row }) => renderSnippet(stateCell, row.original)
+		},
+		{
+			id: 'owner_group',
+			field: 'owner_group',
+			header: 'Owner Group',
+			flex: 1.2,
+			formatter: ({ row }) => row.original.owner_group ?? '—'
+		},
+		{
+			id: 'org_path',
+			fieldFn: (row) => formatOrgPath(row.org_path),
+			header: 'Organization',
+			cellClass: 'text-muted-foreground',
+			flex: 1.5
+		}
 	];
 
 	async function loadEntities() {
@@ -115,22 +142,31 @@
 	{:else if entities.length === 0}
 		<p class="text-sm text-muted-foreground">No entities match the current filter.</p>
 	{:else}
-		<DataTable rows={entities} {columns} getRowId={(row) => row.id} label="Catalog entities" testid="entities-table">
-			{#snippet cell(row, col, text)}
-				{#if col.id === 'name'}
-					<a href={resolve('/entities/[id]', { id: row.id })} class="underline underline-offset-2 hover:text-primary">
-						{row.name}
-					</a>
-				{:else if col.id === 'state'}
-					<Badge variant={row.state === 'present' ? 'secondary' : 'destructive'}>{row.state}</Badge>
-				{:else if col.id === 'owner_group'}
-					{row.owner_group ?? '—'}
-				{:else if col.id === 'org_path'}
-					<span class="text-muted-foreground">{formatOrgPath(row.org_path)}</span>
-				{:else}
-					{text}
-				{/if}
-			{/snippet}
-		</DataTable>
+		<div class="overflow-hidden rounded border border-border bg-card">
+			<DataGrid
+				data={entities}
+				{columns}
+				getRowId={(row) => row.id}
+				ariaLabel="Catalog entities"
+				testid="entities-table"
+				fitColumns
+				rowHeight={36}
+				virtualization={false}
+				containerHeight="auto"
+				selectionMode="none"
+				filterMode="none"
+				features={[agent]}
+			/>
+		</div>
 	{/if}
 </div>
+
+{#snippet nameCell(row: Schemas['EntityDto'])}
+	<a href={resolve('/entities/[id]', { id: row.id })} class="inline-flex min-h-6 items-center underline underline-offset-2 hover:text-primary">
+		{row.name}
+	</a>
+{/snippet}
+
+{#snippet stateCell(row: Schemas['EntityDto'])}
+	<Badge variant={row.state === 'present' ? 'secondary' : 'destructive'}>{row.state}</Badge>
+{/snippet}

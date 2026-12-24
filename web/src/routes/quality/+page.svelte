@@ -2,7 +2,8 @@
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { Badge } from '@convexio/ui/badge';
-	import { DataTable, type TableColumn } from '@convexio/ui/data-table';
+	import { DataGrid, renderSnippet, type GridColumn } from '@convexio/ui/data-grid';
+	import { agent } from '@convexio/ui/data-grid/features';
 	import { Input } from '@convexio/ui/input';
 	import { api, type Schemas } from '#lib/api/client';
 	import { formatCount, formatJsonCompact } from '#lib/format';
@@ -18,11 +19,31 @@
 			: issues
 	);
 
-	const columns: TableColumn<Schemas['QualityIssueDto']>[] = [
-		{ id: 'kind', header: 'Issue Kind', rowHeader: true },
-		{ id: 'source', header: 'Source', class: 'font-mono text-xs' },
-		{ id: 'entity_id', header: 'Entity', class: 'font-mono text-xs' },
-		{ id: 'detail', header: 'Detail', class: 'font-mono text-xs' }
+	const columns: GridColumn<Schemas['QualityIssueDto']>[] = [
+		{
+			id: 'kind',
+			field: 'kind',
+			header: 'Issue Kind',
+			rowHeader: true,
+			flex: 1.2,
+			cell: ({ row }) => renderSnippet(kindCell, row.original)
+		},
+		{ id: 'source', field: 'source', header: 'Source', cellClass: 'font-mono text-xs', flex: 1 },
+		{
+			id: 'entity_id',
+			field: 'entity_id',
+			header: 'Entity',
+			cellClass: 'font-mono text-xs',
+			flex: 1.5,
+			cell: ({ row }) => renderSnippet(entityLinkCell, row.original.entity_id)
+		},
+		{
+			id: 'detail',
+			fieldFn: (row) => formatJsonCompact(row.detail),
+			header: 'Detail',
+			cellClass: 'font-mono text-xs',
+			flex: 2
+		}
 	];
 
 	onMount(async () => {
@@ -55,22 +76,33 @@
 	{:else if filtered.length === 0}
 		<p class="text-sm text-muted-foreground">No data quality issues detected in the active snapshot.</p>
 	{:else}
-		<DataTable rows={filtered} {columns} getRowId={(q, idx) => `${q.kind}:${q.source}:${idx}`} label="Quality issues" testid="quality-table">
-			{#snippet cell(row, col, text)}
-				{#if col.id === 'kind'}
-					<Badge variant="outline">{row.kind}</Badge>
-				{:else if col.id === 'entity_id'}
-					{#if row.entity_id}
-						<a href={resolve('/entities/[id]', { id: row.entity_id })} class="underline underline-offset-2 hover:text-primary">{row.entity_id}</a>
-					{:else}
-						—
-					{/if}
-				{:else if col.id === 'detail'}
-					{formatJsonCompact(row.detail)}
-				{:else}
-					{text}
-				{/if}
-			{/snippet}
-		</DataTable>
+		<div class="overflow-hidden rounded border border-border bg-card">
+			<DataGrid
+				data={filtered}
+				{columns}
+				getRowId={(q, idx) => `${q.kind}:${q.source}:${idx}`}
+				ariaLabel="Quality issues"
+				testid="quality-table"
+				fitColumns
+				rowHeight={36}
+				virtualization={false}
+				containerHeight="auto"
+				selectionMode="none"
+				filterMode="none"
+				features={[agent]}
+			/>
+		</div>
 	{/if}
 </div>
+
+{#snippet kindCell(row: Schemas['QualityIssueDto'])}
+	<Badge variant="outline">{row.kind}</Badge>
+{/snippet}
+
+{#snippet entityLinkCell(id: string | null | undefined)}
+	{#if id}
+		<a href={resolve('/entities/[id]', { id })} class="inline-flex min-h-6 items-center underline underline-offset-2 hover:text-primary">{id}</a>
+	{:else}
+		—
+	{/if}
+{/snippet}
