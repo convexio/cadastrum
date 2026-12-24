@@ -12,7 +12,7 @@ use cadastrum_core::{CadastrumConfig, EnrichmentFormat, Import, ReconcileModel, 
 use cadastrum_enrich::{compile_bundle, write_atomic};
 use cadastrum_sources::fetch_source;
 use cadastrum_store::{MergeOutcome, Store};
-use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use jiff::Timestamp;
 use tracing_subscriber::EnvFilter;
@@ -39,8 +39,8 @@ enum Action {
     Serve {
         #[arg(short = 'c', long, env = "CADASTRUM_CONFIG")]
         config: PathBuf,
-        /// Run database migrations automatically on startup.
-        #[arg(long, default_value_t = true)]
+        /// Run database migrations at startup. Use --migrate=false to skip them.
+        #[arg(long, action = ArgAction::Set, num_args = 0..=1, require_equals = true, default_value_t = true, default_missing_value = "true")]
         migrate: bool,
     },
     /// Run PostgreSQL 18 schema migrations (`cadastrum` + `catalog_v1`).
@@ -416,6 +416,30 @@ fn format_export_written_output(output: OutputFormat, name: &str, sha256: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serve_migrates_unless_explicitly_disabled() {
+        for (flag, expected) in [(None, true), (Some("--migrate"), true), (Some("--migrate=false"), false), (Some("--migrate=true"), true)] {
+            let args = ["cadastrum", "serve", "--config", "cadastrum.toml"].into_iter().chain(flag);
+            let cli = Cli::try_parse_from(args).expect("parse serve");
+            let Action::Serve { migrate, .. } = cli.command else {
+                panic!("expected serve");
+            };
+            assert_eq!(migrate, expected, "flag: {flag:?}");
+        }
+    }
+
+    #[test]
+    fn serve_rejects_invalid_migrate_value() {
+        let err = Cli::try_parse_from(["cadastrum", "serve", "--config", "cadastrum.toml", "--migrate=nope"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn standalone_migrate_parses() {
+        let cli = Cli::try_parse_from(["cadastrum", "migrate", "--config", "cadastrum.toml"]).expect("parse migrate");
+        assert!(matches!(cli.command, Action::Migrate { .. }));
+    }
 
     #[test]
     fn migrate_output_respects_format() {
