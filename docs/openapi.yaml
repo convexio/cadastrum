@@ -156,7 +156,14 @@ paths:
           type: string
       responses:
         '200':
-          description: Compiled enrichment bundle
+          description: Compiled enrichment bundle in the format configured for the bundle
+          content:
+            text/csv; charset=utf-8:
+              schema:
+                type: string
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/EnrichmentBundleDto'
         '304':
           description: Not Modified
         '401':
@@ -167,6 +174,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '404':
           description: Unknown enrichment bundle or no active snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '412':
+          description: Bundle could not be compiled from the active snapshot, for example because a required source is missing
           content:
             application/json:
               schema:
@@ -286,6 +299,13 @@ paths:
         required: true
         schema:
           type: string
+      - name: max_depth
+        in: query
+        description: Traversal depth (1..=10, default 4)
+        required: false
+        schema:
+          type: integer
+          minimum: 0
       responses:
         '200':
           description: Computed downstream blast radius
@@ -321,6 +341,13 @@ paths:
       - name: depth
         in: query
         description: Hop depth (1..=4, default 2)
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+      - name: max_depth
+        in: query
+        description: Alias for `depth`; ignored when `depth` is set
         required: false
         schema:
           type: integer
@@ -392,6 +419,12 @@ paths:
         required: true
         schema:
           type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImportDto'
+        required: true
       responses:
         '200':
           description: Import accepted and reconciled
@@ -411,6 +444,26 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+  /api/v1/openapi.json:
+    get:
+      tags:
+      - Meta
+      summary: Return this OpenAPI document as JSON.
+      description: Served without authentication at the HTTP layer.
+      operationId: get_openapi_json
+      responses:
+        '200':
+          description: OpenAPI 3.1 document describing this API
+          content:
+            application/json:
+              schema: {}
+        '400':
+          description: Malformed request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+      security: []
   /api/v1/quality:
     get:
       tags:
@@ -746,6 +799,59 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
       security: []
+  /mcp:
+    post:
+      tags:
+      - MCP
+      summary: Call the read-only Model Context Protocol endpoint.
+      description: |-
+        Accepts one JSON-RPC 2.0 request per call (`initialize`, `tools/list`, or `tools/call`).
+        The endpoint is strictly read-only: every tool reads catalog data, and no method or tool modifies it.
+        JSON-RPC failures are returned in the `error` member of a `200` response.
+
+        The route is registered only when `server.enable_mcp` is enabled.
+        Requires a `reader` or `admin` bearer token unless `auth.allow_anonymous_read` is enabled.
+      operationId: post_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JsonRpcRequest'
+        required: true
+      responses:
+        '200':
+          description: JSON-RPC 2.0 response carrying either `result` or `error`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonRpcResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /metrics:
+    get:
+      tags:
+      - Observability
+      summary: Expose ingestion, snapshot, and catalog metrics in OpenMetrics text format.
+      description: Served without authentication at the HTTP layer; restrict access at the network layer.
+      operationId: get_metrics
+      responses:
+        '200':
+          description: OpenMetrics text exposition
+          content:
+            application/openmetrics-text; version=1.0.0; charset=utf-8:
+              schema:
+                type: string
+        '400':
+          description: Malformed request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+      security: []
   /readyz:
     get:
       tags:
@@ -900,6 +1006,94 @@ components:
           additionalProperties:
             type: string
           propertyNames:
+            type: string
+    EnrichmentBundleDto:
+      type: object
+      description: JSON enrichment bundle.
+      required:
+      - __cadastrum_metadata__
+      - entries
+      properties:
+        __cadastrum_metadata__:
+          $ref: '#/components/schemas/EnrichmentBundleMetadataDto'
+        entries:
+          type: object
+          description: Lookup entries keyed by `<ip>`, `<cluster>|<ip>`, `host|<fqdn>`, or `destination|<proto>|<ip>|<port>`.
+          additionalProperties:
+            $ref: '#/components/schemas/EnrichmentEntryDto'
+          propertyNames:
+            type: string
+    EnrichmentBundleMetadataDto:
+      type: object
+      description: Metadata header of a JSON enrichment bundle.
+      required:
+      - bundle
+      - entry_count
+      - expires_at
+      - generated_at
+      - generation
+      - schema
+      - sources
+      - suppressed_ambiguous_ips
+      properties:
+        bundle:
+          type: string
+        entry_count:
+          type: integer
+          minimum: 0
+        expires_at:
+          type: string
+        generated_at:
+          type: string
+        generation:
+          type: integer
+          format: int64
+          description: Number of the snapshot the bundle was compiled from.
+        schema:
+          type: string
+        sources:
+          type: array
+          items:
+            type: string
+          description: Sources present in the snapshot the bundle was compiled from.
+        suppressed_ambiguous_ips:
+          type: integer
+          description: Addresses omitted because more than one entity claims them.
+          minimum: 0
+    EnrichmentEntryDto:
+      type: object
+      description: Entity attributes returned for a matching lookup key.
+      required:
+      - attrs
+      - class
+      - entity_id
+      - name
+      - org_path
+      - services
+      properties:
+        attrs:
+          type: object
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
+        class:
+          type: string
+        entity_id:
+          type: string
+        name:
+          type: string
+        org_path:
+          type: array
+          items:
+            type: string
+        owner_group:
+          type:
+          - string
+          - 'null'
+        services:
+          type: array
+          items:
             type: string
     EntityDetailResponse:
       type: object
@@ -1070,6 +1264,224 @@ components:
             type: string
           propertyNames:
             type: string
+    ImportAliasDto:
+      type: object
+      description: Alias attached to an imported entity.
+      required:
+      - entity_id
+      - alias
+      - kind
+      properties:
+        entity_id:
+          type: string
+        alias:
+          type: string
+        kind:
+          type: string
+    ImportDto:
+      type: object
+      description: Complete normalized import for one push source. Omitted collections default to empty.
+      properties:
+        entities:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportEntityDto'
+        aliases:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportAliasDto'
+        edges:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportEdgeDto'
+        services:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportServiceDto'
+        service_aliases:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportServiceAliasDto'
+        entity_services:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportEntityServiceDto'
+        maintenance:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportMaintenanceDto'
+    ImportEdgeDto:
+      type: object
+      description: Directed relationship between two source-local entity IDs.
+      required:
+      - from_id
+      - to_id
+      - kind
+      properties:
+        from_id:
+          type: string
+        to_id:
+          type: string
+        kind:
+          type: string
+        attrs:
+          type: object
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
+    ImportEntityDto:
+      type: object
+      description: One entity observation from a source.
+      required:
+      - id
+      - name
+      properties:
+        id:
+          type: string
+          description: Source-local unique identifier.
+        name:
+          type: string
+          description: Display name.
+        class:
+          type:
+          - string
+          - 'null'
+          description: Source-specific or canonical class name.
+        type:
+          type:
+          - string
+          - 'null'
+          description: Raw source type.
+        subtype:
+          type:
+          - string
+          - 'null'
+        state:
+          $ref: '#/components/schemas/ImportEntityStateDto'
+          description: Defaults to `present`; use `absent` for deprovisioned resources.
+        grp:
+          type:
+          - string
+          - 'null'
+          description: Owning operational or support group in the source system.
+        org_path:
+          type: array
+          items:
+            type: string
+          description: Hierarchical organizational coordinates, outermost first.
+        attrs:
+          type: object
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
+        desired_spec:
+          description: Desired specification used for drift detection.
+        actual_result:
+          description: Observed state used for drift detection.
+        observed_at:
+          type:
+          - string
+          - 'null'
+          description: RFC 3339 observation timestamp from the source.
+    ImportEntityServiceDto:
+      type: object
+      description: Association between an imported entity and a service.
+      required:
+      - entity_id
+      - service_id
+      properties:
+        entity_id:
+          type: string
+        service_id:
+          type: string
+    ImportEntityStateDto:
+      type: string
+      description: Lifecycle state reported by a source for an entity.
+      enum:
+      - present
+      - absent
+    ImportMaintenanceDto:
+      type: object
+      description: Maintenance window attached to an entity or service.
+      required:
+      - starts_at_micros
+      - ends_at_micros
+      properties:
+        entity_id:
+          type:
+          - string
+          - 'null'
+        service_id:
+          type:
+          - string
+          - 'null'
+        starts_at_micros:
+          type: integer
+          format: int64
+          description: Microseconds since the UNIX epoch (UTC).
+        ends_at_micros:
+          type: integer
+          format: int64
+          description: Microseconds since the UNIX epoch (UTC).
+        reason:
+          type:
+          - string
+          - 'null'
+    ImportServiceAliasDto:
+      type: object
+      description: Alternate name for an imported service.
+      required:
+      - service_id
+      - alias
+      properties:
+        service_id:
+          type: string
+        alias:
+          type: string
+    ImportServiceDto:
+      type: object
+      description: Business or IT service reported by a source.
+      required:
+      - id
+      - name
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        criticality:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        hours:
+          type:
+          - string
+          - 'null'
+        grp:
+          type:
+          - string
+          - 'null'
+        itsm_ref:
+          type:
+          - string
+          - 'null'
+        parent_id:
+          type:
+          - string
+          - 'null'
+        org_path:
+          type: array
+          items:
+            type: string
+        attrs:
+          type: object
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
     ImportSummaryDto:
       type: object
       required:
@@ -1104,6 +1516,40 @@ components:
       properties:
         import: {}
         merge: {}
+    JsonRpcRequest:
+      type: object
+      description: JSON-RPC 2.0 request envelope.
+      required:
+      - method
+      properties:
+        jsonrpc:
+          type:
+          - string
+          - 'null'
+          description: Protocol version marker (`2.0`).
+        id:
+          description: Request identifier echoed in the response; `null` when omitted.
+        method:
+          type: string
+          description: One of `initialize`, `tools/list`, or `tools/call`.
+        params:
+          description: Method parameters; `tools/call` expects `name` and `arguments`.
+    JsonRpcResponse:
+      type: object
+      description: JSON-RPC 2.0 response envelope carrying either `result` or `error`.
+      required:
+      - jsonrpc
+      - id
+      properties:
+        jsonrpc:
+          type: string
+          description: Always `2.0`.
+        id:
+          description: Identifier of the request this response answers.
+        result:
+          description: Method result; present on success.
+        error:
+          description: Error object with `code` and `message`; present on failure.
     ProbableCauseDto:
       type: object
       required:

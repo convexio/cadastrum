@@ -259,6 +259,176 @@ pub struct IngestResponse {
     pub merge: serde_json::Value,
 }
 
+/// Lifecycle state reported by a source for an entity.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportEntityStateDto {
+    #[default]
+    Present,
+    Absent,
+}
+
+/// One entity observation from a source.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ImportEntityDto {
+    /// Source-local unique identifier.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Source-specific or canonical class name.
+    #[serde(default)]
+    pub class: Option<String>,
+    /// Raw source type.
+    #[serde(default)]
+    pub r#type: Option<String>,
+    #[serde(default)]
+    pub subtype: Option<String>,
+    /// Defaults to `present`; use `absent` for deprovisioned resources.
+    #[serde(default)]
+    pub state: ImportEntityStateDto,
+    /// Owning operational or support group in the source system.
+    #[serde(default)]
+    pub grp: Option<String>,
+    /// Hierarchical organizational coordinates, outermost first.
+    #[serde(default)]
+    pub org_path: Vec<String>,
+    #[serde(default)]
+    pub attrs: BTreeMap<String, String>,
+    /// Desired specification used for drift detection.
+    #[serde(default)]
+    pub desired_spec: Option<serde_json::Value>,
+    /// Observed state used for drift detection.
+    #[serde(default)]
+    pub actual_result: Option<serde_json::Value>,
+    /// RFC 3339 observation timestamp from the source.
+    #[serde(default)]
+    pub observed_at: Option<String>,
+}
+
+/// Alias attached to an imported entity.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ImportAliasDto {
+    pub entity_id: String,
+    pub alias: String,
+    pub kind: String,
+}
+
+/// Directed relationship between two source-local entity IDs.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ImportEdgeDto {
+    pub from_id: String,
+    pub to_id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub attrs: BTreeMap<String, String>,
+}
+
+/// Business or IT service reported by a source.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ImportServiceDto {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub criticality: Option<i32>,
+    #[serde(default)]
+    pub hours: Option<String>,
+    #[serde(default)]
+    pub grp: Option<String>,
+    #[serde(default)]
+    pub itsm_ref: Option<String>,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub org_path: Vec<String>,
+    #[serde(default)]
+    pub attrs: BTreeMap<String, String>,
+}
+
+/// Alternate name for an imported service.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ImportServiceAliasDto {
+    pub service_id: String,
+    pub alias: String,
+}
+
+/// Association between an imported entity and a service.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ImportEntityServiceDto {
+    pub entity_id: String,
+    pub service_id: String,
+}
+
+/// Maintenance window attached to an entity or service.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ImportMaintenanceDto {
+    #[serde(default)]
+    pub entity_id: Option<String>,
+    #[serde(default)]
+    pub service_id: Option<String>,
+    /// Microseconds since the UNIX epoch (UTC).
+    pub starts_at_micros: i64,
+    /// Microseconds since the UNIX epoch (UTC).
+    pub ends_at_micros: i64,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Complete normalized import for one push source. Omitted collections default to empty.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ImportDto {
+    #[serde(default)]
+    pub entities: Vec<ImportEntityDto>,
+    #[serde(default)]
+    pub aliases: Vec<ImportAliasDto>,
+    #[serde(default)]
+    pub edges: Vec<ImportEdgeDto>,
+    #[serde(default)]
+    pub services: Vec<ImportServiceDto>,
+    #[serde(default)]
+    pub service_aliases: Vec<ImportServiceAliasDto>,
+    #[serde(default)]
+    pub entity_services: Vec<ImportEntityServiceDto>,
+    #[serde(default)]
+    pub maintenance: Vec<ImportMaintenanceDto>,
+}
+
+/// Metadata header of a JSON enrichment bundle.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct EnrichmentBundleMetadataDto {
+    pub bundle: String,
+    pub entry_count: usize,
+    pub expires_at: String,
+    pub generated_at: String,
+    /// Number of the snapshot the bundle was compiled from.
+    pub generation: i64,
+    pub schema: String,
+    /// Sources present in the snapshot the bundle was compiled from.
+    pub sources: Vec<String>,
+    /// Addresses omitted because more than one entity claims them.
+    pub suppressed_ambiguous_ips: usize,
+}
+
+/// Entity attributes returned for a matching lookup key.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct EnrichmentEntryDto {
+    pub attrs: BTreeMap<String, String>,
+    pub class: String,
+    pub entity_id: String,
+    pub name: String,
+    pub org_path: Vec<String>,
+    pub owner_group: Option<String>,
+    pub services: Vec<String>,
+}
+
+/// JSON enrichment bundle.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct EnrichmentBundleDto {
+    #[serde(rename = "__cadastrum_metadata__")]
+    pub metadata: EnrichmentBundleMetadataDto,
+    /// Lookup entries keyed by `<ip>`, `<cluster>|<ip>`, `host|<fqdn>`, or `destination|<proto>|<ip>|<port>`.
+    pub entries: BTreeMap<String, EnrichmentEntryDto>,
+}
+
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Cadastrum API", version = "0.1.0", description = "Read-only operational entity and enrichment catalog API.", license(name = "Apache-2.0")),
@@ -268,6 +438,8 @@ pub struct IngestResponse {
     paths(
         crate::healthz,
         crate::readyz,
+        crate::get_metrics,
+        crate::get_openapi_json,
         crate::get_active_snapshot,
         crate::list_snapshots,
         crate::diff_snapshots,
@@ -289,6 +461,7 @@ pub struct IngestResponse {
         crate::admin_reconcile,
         crate::admin_sync,
         crate::admin_prune,
+        crate::post_mcp,
     ),
     components(schemas(
         ProblemDetails,
@@ -316,6 +489,20 @@ pub struct IngestResponse {
         HostExportDto,
         TargetDto,
         IngestResponse,
+        ImportDto,
+        ImportEntityDto,
+        ImportEntityStateDto,
+        ImportAliasDto,
+        ImportEdgeDto,
+        ImportServiceDto,
+        ImportServiceAliasDto,
+        ImportEntityServiceDto,
+        ImportMaintenanceDto,
+        EnrichmentBundleDto,
+        EnrichmentBundleMetadataDto,
+        EnrichmentEntryDto,
+        crate::mcp::JsonRpcRequest,
+        crate::mcp::JsonRpcResponse,
         crate::scheduler::SourceSyncResult,
         crate::scheduler::SyncRunResponse,
     ))
@@ -324,4 +511,60 @@ pub struct ApiDoc;
 
 pub fn openapi_yaml() -> String {
     yaml_serde::to_string(&ApiDoc::openapi()).expect("serialize OpenAPI YAML")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadastrum_core::{
+        AliasRecord, EdgeRecord, EntityRecord, EntityServiceRecord, EntityState, Import, MaintenanceRecord, ServiceAliasRecord, ServiceRecord,
+    };
+
+    /// The documented `ImportDto` must carry every field of the `Import` body the ingest handler deserializes.
+    #[test]
+    fn import_dto_round_trips_every_import_field() {
+        let attrs = BTreeMap::from([("env".to_owned(), "prod".to_owned())]);
+        let import = Import {
+            entities: vec![EntityRecord {
+                class: Some("host".into()),
+                r#type: Some("server".into()),
+                subtype: Some("virtual".into()),
+                state: EntityState::Absent,
+                grp: Some("platform".into()),
+                org_path: vec!["prod".into(), "billing".into()],
+                attrs: attrs.clone(),
+                desired_spec: Some(serde_json::json!({ "cpu": 4 })),
+                actual_result: Some(serde_json::json!({ "cpu": 2 })),
+                observed_at: Some("2026-01-01T00:00:00Z".into()),
+                ..EntityRecord::new("h1", "db01.example.internal")
+            }],
+            aliases: vec![AliasRecord { entity_id: "h1".into(), alias: "db01.example.internal".into(), kind: "fqdn".into() }],
+            edges: vec![EdgeRecord { from_id: "h1".into(), to_id: "h2".into(), kind: "runs_on".into(), attrs: attrs.clone() }],
+            services: vec![ServiceRecord {
+                id: "s1".into(),
+                name: "billing".into(),
+                criticality: Some(1),
+                hours: Some("24x7".into()),
+                grp: Some("platform".into()),
+                itsm_ref: Some("SVC-1".into()),
+                parent_id: Some("s0".into()),
+                org_path: vec!["prod".into()],
+                attrs,
+            }],
+            service_aliases: vec![ServiceAliasRecord { service_id: "s1".into(), alias: "billing-api".into() }],
+            entity_services: vec![EntityServiceRecord { entity_id: "h1".into(), service_id: "s1".into() }],
+            maintenance: vec![MaintenanceRecord {
+                entity_id: Some("h1".into()),
+                service_id: Some("s1".into()),
+                starts_at_micros: 1,
+                ends_at_micros: 2,
+                reason: Some("patching".into()),
+            }],
+        };
+        let wire = serde_json::to_value(&import).unwrap();
+        let documented: ImportDto = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&documented).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<Import>(serde_json::json!({})).unwrap(), Import::default());
+        assert!(serde_json::from_value::<ImportDto>(serde_json::json!({})).unwrap().entities.is_empty());
+    }
 }
