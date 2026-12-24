@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
-	import { DataTable, type TableColumn } from '@convexio/ui/data-table';
+	import { DataGrid, renderSnippet, type GridColumn } from '@convexio/ui/data-grid';
+	import { agent } from '@convexio/ui/data-grid/features';
 	import { Input } from '@convexio/ui/input';
 	import { api, type Schemas } from '#lib/api/client';
 	import { formatCount, formatJsonCompact } from '#lib/format';
@@ -17,12 +18,32 @@
 			: drifts
 	);
 
-	const columns: TableColumn<Schemas['DriftDto']>[] = [
-		{ id: 'entity_id', header: 'Entity', rowHeader: true, class: 'font-mono text-xs' },
-		{ id: 'source', header: 'Source', class: 'font-mono text-xs' },
-		{ id: 'field_path', header: 'Field', class: 'font-mono text-xs' },
-		{ id: 'desired', header: 'Desired Spec', class: 'font-mono text-xs' },
-		{ id: 'actual', header: 'Actual Result', class: 'font-mono text-xs' }
+	const columns: GridColumn<Schemas['DriftDto']>[] = [
+		{
+			id: 'entity_id',
+			field: 'entity_id',
+			header: 'Entity',
+			rowHeader: true,
+			cellClass: 'font-mono text-xs',
+			flex: 1.5,
+			cell: ({ row }) => renderSnippet(entityLinkCell, row.original.entity_id)
+		},
+		{ id: 'source', field: 'source', header: 'Source', cellClass: 'font-mono text-xs', flex: 1 },
+		{ id: 'field_path', field: 'field_path', header: 'Field', cellClass: 'font-mono text-xs', flex: 1.5 },
+		{
+			id: 'desired',
+			fieldFn: (row) => formatJsonCompact(row.desired),
+			header: 'Desired Spec',
+			cellClass: 'font-mono text-xs',
+			flex: 1.5
+		},
+		{
+			id: 'actual',
+			fieldFn: (row) => formatJsonCompact(row.actual),
+			header: 'Actual Result',
+			cellClass: 'font-mono text-xs',
+			flex: 1.5
+		}
 	];
 
 	onMount(async () => {
@@ -55,18 +76,25 @@
 	{:else if filtered.length === 0}
 		<p class="text-sm text-muted-foreground">No desired-vs-actual drifts detected in the active snapshot.</p>
 	{:else}
-		<DataTable rows={filtered} {columns} getRowId={(d) => `${d.entity_id}:${d.source}:${d.field_path}`} label="Configuration drifts" testid="drifts-table">
-			{#snippet cell(row, col, text)}
-				{#if col.id === 'entity_id'}
-					<a href={resolve('/entities/[id]', { id: row.entity_id })} class="underline underline-offset-2 hover:text-primary">{row.entity_id}</a>
-				{:else if col.id === 'desired'}
-					{formatJsonCompact(row.desired)}
-				{:else if col.id === 'actual'}
-					{formatJsonCompact(row.actual)}
-				{:else}
-					{text}
-				{/if}
-			{/snippet}
-		</DataTable>
+		<div class="overflow-hidden rounded border border-border bg-card">
+			<DataGrid
+				data={filtered}
+				{columns}
+				getRowId={(d) => `${d.entity_id}:${d.source}:${d.field_path}`}
+				ariaLabel="Configuration drifts"
+				testid="drifts-table"
+				fitColumns
+				rowHeight={36}
+				virtualization={false}
+				containerHeight="auto"
+				selectionMode="none"
+				filterMode="none"
+				features={[agent]}
+			/>
+		</div>
 	{/if}
 </div>
+
+{#snippet entityLinkCell(id: string)}
+	<a href={resolve('/entities/[id]', { id })} class="inline-flex min-h-6 items-center underline underline-offset-2 hover:text-primary">{id}</a>
+{/snippet}

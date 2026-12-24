@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { DataTable, type TableColumn } from '@convexio/ui/data-table';
+	import { DataGrid, type GridColumn } from '@convexio/ui/data-grid';
+	import { agent } from '@convexio/ui/data-grid/features';
 	import { Input } from '@convexio/ui/input';
 	import { api, type Schemas } from '#lib/api/client';
 	import { formatCount, formatOrgPath } from '#lib/format';
@@ -18,13 +19,54 @@
 			: services
 	);
 
-	const columns: TableColumn<Schemas['ServiceDto']>[] = [
-		{ id: 'name', header: 'Service', rowHeader: true, class: 'font-medium' },
-		{ id: 'criticality', header: 'Criticality', align: 'end' },
-		{ id: 'hours', header: 'Hours' },
-		{ id: 'owner_group', header: 'Owner Group' },
-		{ id: 'itsm_ref', header: 'ITSM Ref', class: 'font-mono text-xs' },
-		{ id: 'org_path', header: 'Organization' }
+	const columns: GridColumn<Schemas['ServiceDto']>[] = [
+		{
+			id: 'name',
+			field: 'name',
+			header: 'Service',
+			rowHeader: true,
+			cellClass: 'font-medium',
+			flex: 2,
+			formatter: ({ value }) => (value ? String(value) : '—')
+		},
+		{
+			id: 'criticality',
+			field: 'criticality',
+			header: 'Criticality',
+			align: 'right',
+			flex: 1,
+			formatter: ({ row }) =>
+				row.original.criticality !== null && row.original.criticality !== undefined ? `Tier ${row.original.criticality}` : '—'
+		},
+		{
+			id: 'hours',
+			field: 'hours',
+			header: 'Hours',
+			flex: 1,
+			formatter: ({ value }) => (value ? String(value) : '—')
+		},
+		{
+			id: 'owner_group',
+			field: 'owner_group',
+			header: 'Owner Group',
+			flex: 1.2,
+			formatter: ({ value }) => (value ? String(value) : '—')
+		},
+		{
+			id: 'itsm_ref',
+			field: 'itsm_ref',
+			header: 'ITSM Ref',
+			cellClass: 'font-mono text-xs',
+			flex: 1.2,
+			formatter: ({ value }) => (value ? String(value) : '—')
+		},
+		{
+			id: 'org_path',
+			fieldFn: (row) => formatOrgPath(row.org_path),
+			header: 'Organization',
+			cellClass: 'text-muted-foreground',
+			flex: 1.5
+		}
 	];
 
 	onMount(async () => {
@@ -57,16 +99,21 @@
 	{:else if filtered.length === 0}
 		<p class="text-sm text-muted-foreground">No services recorded.</p>
 	{:else}
-		<DataTable rows={filtered} {columns} getRowId={(s) => s.id} label="Catalog services" testid="services-table">
-			{#snippet cell(row, col, text)}
-				{#if col.id === 'criticality'}
-					{row.criticality !== null && row.criticality !== undefined ? `Tier ${row.criticality}` : '—'}
-				{:else if col.id === 'org_path'}
-					<span class="text-muted-foreground">{formatOrgPath(row.org_path)}</span>
-				{:else}
-					{text || '—'}
-				{/if}
-			{/snippet}
-		</DataTable>
+		<div class="overflow-hidden rounded border border-border bg-card">
+			<DataGrid
+				data={filtered}
+				{columns}
+				getRowId={(s) => s.id}
+				ariaLabel="Catalog services"
+				testid="services-table"
+				fitColumns
+				rowHeight={36}
+				virtualization={false}
+				containerHeight="auto"
+				selectionMode="none"
+				filterMode="none"
+				features={[agent]}
+			/>
+		</div>
 	{/if}
 </div>

@@ -3,7 +3,8 @@
 	import { resolve } from '$app/paths';
 	import { Badge } from '@convexio/ui/badge';
 	import { Button } from '@convexio/ui/button';
-	import { DataTable, type TableColumn } from '@convexio/ui/data-table';
+	import { DataGrid, renderSnippet, type GridColumn } from '@convexio/ui/data-grid';
+	import { agent } from '@convexio/ui/data-grid/features';
 	import * as SegmentedControl from '@convexio/ui/segmented-control';
 	import GitBranch from 'phosphor-svelte/lib/GitBranch';
 	import TableIcon from 'phosphor-svelte/lib/Table';
@@ -62,29 +63,55 @@
 		return rows;
 	});
 
-	const provenanceColumns: TableColumn<ProvenanceRow>[] = [
-		{ id: 'key', header: 'Attribute', rowHeader: true, class: 'font-mono text-xs' },
-		{ id: 'value', header: 'Resolved Value' },
-		{ id: 'source', header: 'Winning Source', class: 'font-mono text-xs' }
+	const provenanceColumns: GridColumn<ProvenanceRow>[] = [
+		{ id: 'key', field: 'key', header: 'Attribute', rowHeader: true, cellClass: 'font-mono text-xs', flex: 1.5 },
+		{ id: 'value', field: 'value', header: 'Resolved Value', flex: 2 },
+		{ id: 'source', field: 'source', header: 'Winning Source', cellClass: 'font-mono text-xs', flex: 1.5 }
 	];
 
-	const aliasColumns: TableColumn<Schemas['AliasDto']>[] = [
-		{ id: 'kind', header: 'Kind', class: 'font-mono text-xs' },
-		{ id: 'alias', header: 'Alias', rowHeader: true, class: 'font-mono text-xs' }
+	const aliasColumns: GridColumn<Schemas['AliasDto']>[] = [
+		{ id: 'kind', field: 'kind', header: 'Kind', cellClass: 'font-mono text-xs', flex: 1 },
+		{ id: 'alias', field: 'alias', header: 'Alias', rowHeader: true, cellClass: 'font-mono text-xs', flex: 2 }
 	];
 
-	const edgeColumns: TableColumn<Schemas['EdgeDto']>[] = [
-		{ id: 'from_id', header: 'From', class: 'font-mono text-xs' },
-		{ id: 'kind', header: 'Relation' },
-		{ id: 'to_id', header: 'To', class: 'font-mono text-xs' },
-		{ id: 'source', header: 'Source', class: 'font-mono text-xs' }
+	const edgeColumns: GridColumn<Schemas['EdgeDto']>[] = [
+		{
+			id: 'from_id',
+			field: 'from_id',
+			header: 'From',
+			cellClass: 'font-mono text-xs',
+			flex: 1.5,
+			cell: ({ row }) => renderSnippet(entityLinkCell, row.original.from_id)
+		},
+		{ id: 'kind', field: 'kind', header: 'Relation', flex: 1 },
+		{
+			id: 'to_id',
+			field: 'to_id',
+			header: 'To',
+			cellClass: 'font-mono text-xs',
+			flex: 1.5,
+			cell: ({ row }) => renderSnippet(entityLinkCell, row.original.to_id)
+		},
+		{ id: 'source', field: 'source', header: 'Source', cellClass: 'font-mono text-xs', flex: 1 }
 	];
 
-	const driftColumns: TableColumn<Schemas['DriftDto']>[] = [
-		{ id: 'source', header: 'Source', class: 'font-mono text-xs' },
-		{ id: 'field_path', header: 'Field', rowHeader: true, class: 'font-mono text-xs' },
-		{ id: 'desired', header: 'Desired Spec', class: 'font-mono text-xs' },
-		{ id: 'actual', header: 'Actual Result', class: 'font-mono text-xs' }
+	const driftColumns: GridColumn<Schemas['DriftDto']>[] = [
+		{ id: 'source', field: 'source', header: 'Source', cellClass: 'font-mono text-xs', flex: 1 },
+		{ id: 'field_path', field: 'field_path', header: 'Field', rowHeader: true, cellClass: 'font-mono text-xs', flex: 1.5 },
+		{
+			id: 'desired',
+			fieldFn: (row) => formatJsonCompact(row.desired),
+			header: 'Desired Spec',
+			cellClass: 'font-mono text-xs',
+			flex: 1.5
+		},
+		{
+			id: 'actual',
+			fieldFn: (row) => formatJsonCompact(row.actual),
+			header: 'Actual Result',
+			cellClass: 'font-mono text-xs',
+			flex: 1.5
+		}
 	];
 
 	async function loadSubgraph(entityId: string, depth: number) {
@@ -198,10 +225,22 @@
 
 		<section class="space-y-2">
 			<h2 class="text-sm font-semibold">Attribute Provenance</h2>
-			<!-- eslint-disable-next-line ops-svelte/list-needs-toolbar-or-pagination -- single entity detail attributes -->
-			<DataTable rows={provenanceRows} columns={provenanceColumns} getRowId={(r) => r.key} label="Attribute provenance" testid="provenance-table">
-				{#snippet cell(_row, _col, text)}{text}{/snippet}
-			</DataTable>
+			<div class="overflow-hidden rounded border border-border bg-card">
+				<DataGrid
+					data={provenanceRows}
+					columns={provenanceColumns}
+					getRowId={(r) => r.key}
+					ariaLabel="Attribute provenance"
+					testid="provenance-table"
+					fitColumns
+					rowHeight={36}
+					virtualization={false}
+					containerHeight="auto"
+					selectionMode="none"
+					filterMode="none"
+					features={[agent]}
+				/>
+			</div>
 		</section>
 
 		<section class="space-y-2">
@@ -209,10 +248,22 @@
 			{#if detail.aliases.length === 0}
 				<p class="text-sm text-muted-foreground">No aliases recorded.</p>
 			{:else}
-				<!-- eslint-disable-next-line ops-svelte/list-needs-toolbar-or-pagination -- single entity aliases -->
-				<DataTable rows={detail.aliases} columns={aliasColumns} getRowId={(a) => `${a.kind}:${a.alias}`} label="Entity aliases" testid="aliases-table">
-					{#snippet cell(_row, _col, text)}{text}{/snippet}
-				</DataTable>
+				<div class="overflow-hidden rounded border border-border bg-card">
+					<DataGrid
+						data={detail.aliases}
+						columns={aliasColumns}
+						getRowId={(a) => `${a.kind}:${a.alias}`}
+						ariaLabel="Entity aliases"
+						testid="aliases-table"
+						fitColumns
+						rowHeight={36}
+						virtualization={false}
+						containerHeight="auto"
+						selectionMode="none"
+						filterMode="none"
+						features={[agent]}
+					/>
+				</div>
 			{/if}
 		</section>
 
@@ -255,37 +306,49 @@
 					onDepthChange={handleDepthChange}
 				/>
 			{:else}
-				<!-- eslint-disable-next-line ops-svelte/list-needs-toolbar-or-pagination -- single entity topology edges -->
-				<DataTable rows={graphEdges} columns={edgeColumns} getRowId={(e) => `${e.from_id}:${e.kind}:${e.to_id}`} label="Topology edges" testid="edges-table">
-					{#snippet cell(row, col, text)}
-						{#if col.id === 'from_id'}
-							<a href={resolve('/entities/[id]', { id: row.from_id })} class="underline underline-offset-2 hover:text-primary">{row.from_id}</a>
-						{:else if col.id === 'to_id'}
-							<a href={resolve('/entities/[id]', { id: row.to_id })} class="underline underline-offset-2 hover:text-primary">{row.to_id}</a>
-						{:else}
-							{text}
-						{/if}
-					{/snippet}
-				</DataTable>
+				<div class="overflow-hidden rounded border border-border bg-card">
+					<DataGrid
+						data={graphEdges}
+						columns={edgeColumns}
+						getRowId={(e) => `${e.from_id}:${e.kind}:${e.to_id}`}
+						ariaLabel="Topology edges"
+						testid="edges-table"
+						fitColumns
+						rowHeight={36}
+						virtualization={false}
+						containerHeight="auto"
+						selectionMode="none"
+						filterMode="none"
+						features={[agent]}
+					/>
+				</div>
 			{/if}
 		</section>
 
 		{#if detail.drifts.length > 0}
 			<section class="space-y-2">
 				<h2 class="text-sm font-semibold">Configuration Drift ({formatCount(detail.drifts.length)})</h2>
-				<!-- eslint-disable-next-line ops-svelte/list-needs-toolbar-or-pagination -- single entity drifts -->
-				<DataTable rows={detail.drifts} columns={driftColumns} getRowId={(d) => `${d.source}:${d.field_path}`} label="Entity drifts" testid="entity-drifts-table">
-					{#snippet cell(row, col, text)}
-						{#if col.id === 'desired'}
-							{formatJsonCompact(row.desired)}
-						{:else if col.id === 'actual'}
-							{formatJsonCompact(row.actual)}
-						{:else}
-							{text}
-						{/if}
-					{/snippet}
-				</DataTable>
+				<div class="overflow-hidden rounded border border-border bg-card">
+					<DataGrid
+						data={detail.drifts}
+						columns={driftColumns}
+						getRowId={(d) => `${d.source}:${d.field_path}`}
+						ariaLabel="Entity drifts"
+						testid="entity-drifts-table"
+						fitColumns
+						rowHeight={36}
+						virtualization={false}
+						containerHeight="auto"
+						selectionMode="none"
+						filterMode="none"
+						features={[agent]}
+					/>
+				</div>
 			</section>
 		{/if}
 	{/if}
 </div>
+
+{#snippet entityLinkCell(id: string)}
+	<a href={resolve('/entities/[id]', { id })} class="inline-flex min-h-6 items-center underline underline-offset-2 hover:text-primary">{id}</a>
+{/snippet}

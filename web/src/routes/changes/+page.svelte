@@ -2,7 +2,8 @@
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { Badge } from '@convexio/ui/badge';
-	import { DataTable, type TableColumn } from '@convexio/ui/data-table';
+	import { DataGrid, renderSnippet, type GridColumn } from '@convexio/ui/data-grid';
+	import { agent } from '@convexio/ui/data-grid/features';
 	import { Input } from '@convexio/ui/input';
 	import { api, type Schemas } from '#lib/api/client';
 	import { formatCount, formatJsonCompact, formatTimestamp } from '#lib/format';
@@ -18,12 +19,45 @@
 			: changes
 	);
 
-	const columns: TableColumn<Schemas['ChangeDto']>[] = [
-		{ id: 'changed_at', header: 'Timestamp', class: 'font-mono text-xs' },
-		{ id: 'change_kind', header: 'Change' },
-		{ id: 'entity_id', header: 'Entity', rowHeader: true, class: 'font-mono text-xs' },
-		{ id: 'transition', header: 'State Transition', class: 'font-mono text-xs' },
-		{ id: 'diff', header: 'Attribute Diff', class: 'font-mono text-xs' }
+	const columns: GridColumn<Schemas['ChangeDto']>[] = [
+		{
+			id: 'changed_at',
+			field: 'changed_at',
+			header: 'Timestamp',
+			cellClass: 'font-mono text-xs',
+			flex: 1.5,
+			formatter: ({ row }) => formatTimestamp(row.original.changed_at)
+		},
+		{
+			id: 'change_kind',
+			field: 'change_kind',
+			header: 'Change',
+			flex: 1,
+			cell: ({ row }) => renderSnippet(changeKindCell, row.original)
+		},
+		{
+			id: 'entity_id',
+			field: 'entity_id',
+			header: 'Entity',
+			rowHeader: true,
+			cellClass: 'font-mono text-xs',
+			flex: 1.5,
+			cell: ({ row }) => renderSnippet(entityLinkCell, row.original.entity_id)
+		},
+		{
+			id: 'transition',
+			fieldFn: (row) => `${row.old_state ?? '—'} → ${row.new_state ?? '—'}`,
+			header: 'State Transition',
+			cellClass: 'font-mono text-xs',
+			flex: 1.5
+		},
+		{
+			id: 'diff',
+			fieldFn: (row) => formatJsonCompact(row.diff),
+			header: 'Attribute Diff',
+			cellClass: 'font-mono text-xs',
+			flex: 2
+		}
 	];
 
 	onMount(async () => {
@@ -56,22 +90,29 @@
 	{:else if filtered.length === 0}
 		<p class="text-sm text-muted-foreground">No catalog entity transitions recorded.</p>
 	{:else}
-		<DataTable rows={filtered} {columns} getRowId={(c) => String(c.id)} label="Catalog change log" testid="changes-table">
-			{#snippet cell(row, col, text)}
-				{#if col.id === 'changed_at'}
-					{formatTimestamp(row.changed_at)}
-				{:else if col.id === 'change_kind'}
-					<Badge variant={row.change_kind === 'removed' ? 'destructive' : 'secondary'}>{row.change_kind}</Badge>
-				{:else if col.id === 'entity_id'}
-					<a href={resolve('/entities/[id]', { id: row.entity_id })} class="underline underline-offset-2 hover:text-primary">{row.entity_id}</a>
-				{:else if col.id === 'transition'}
-					{row.old_state ?? '—'} → {row.new_state ?? '—'}
-				{:else if col.id === 'diff'}
-					{formatJsonCompact(row.diff)}
-				{:else}
-					{text}
-				{/if}
-			{/snippet}
-		</DataTable>
+		<div class="overflow-hidden rounded border border-border bg-card">
+			<DataGrid
+				data={filtered}
+				{columns}
+				getRowId={(c) => String(c.id)}
+				ariaLabel="Catalog change log"
+				testid="changes-table"
+				fitColumns
+				rowHeight={36}
+				virtualization={false}
+				containerHeight="auto"
+				selectionMode="none"
+				filterMode="none"
+				features={[agent]}
+			/>
+		</div>
 	{/if}
 </div>
+
+{#snippet changeKindCell(row: Schemas['ChangeDto'])}
+	<Badge variant={row.change_kind === 'removed' ? 'destructive' : 'secondary'}>{row.change_kind}</Badge>
+{/snippet}
+
+{#snippet entityLinkCell(id: string)}
+	<a href={resolve('/entities/[id]', { id })} class="inline-flex min-h-6 items-center underline underline-offset-2 hover:text-primary">{id}</a>
+{/snippet}

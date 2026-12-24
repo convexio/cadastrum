@@ -22,7 +22,7 @@
     "shots:docker": "docker run --rm --init --ipc=host -u $(id -u):$(id -g) -e HOME=/tmp -v \"$PWD/..:/work\" --tmpfs /work/web/node_modules:exec,mode=1777 -w /work/web mcr.microsoft.com/playwright:v1.66.1-noble sh -c 'npm ci --no-audit --no-fund && npm run build && npx playwright test -c playwright.shots.config.ts'"
   },
   "dependencies": {
-    "@convexio/ui": "0.4.5",
+    "@convexio/ui": "0.7.1",
     "@xyflow/svelte": "2.1.0",
     "clsx": "2.1.1",
     "d3-shape": "3.2.1",
@@ -37,7 +37,7 @@
     "@eslint/js": "^10.0.1",
     "@fontsource-variable/ibm-plex-sans": "5.3.1",
     "@fontsource-variable/jetbrains-mono": "5.3.1",
-    "@ops/eslint-plugin-svelte": "0.1.1",
+    "@ops/eslint-plugin-svelte": "0.2.1",
     "@ops/ui-invariants": "0.2.0",
     "@playwright/test": "1.66.1",
     "@sveltejs/adapter-static": "4.0.1",
