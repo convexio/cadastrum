@@ -24,9 +24,10 @@ Checked items are implemented in this repository. Version numbers identify miles
 
 ### `v0.4.0` → `v1.0.0` — Deployment & Integrations
 - [x] The Helm chart in `charts/cadastrum` configures non-root containers and includes chart tests. Grafana dashboards cover catalog health and `catalog_v1` inventory. Docker Compose runs the end-to-end suite.
-- [ ] Use Cadastrum inventory in Excubio for event correlation and problem reporting.
-- [ ] Connect Strataplane directly to the catalog and manage enrichment delivery.
-- [ ] Mirror the repository on GitHub and sign multi-architecture OCI images and Helm charts with Cosign in the release pipeline.
+- [x] Use Cadastrum inventory in Excubio for event correlation and problem reporting.
+- [x] Connect Strataplane directly to the catalog and manage enrichment delivery.
+- [x] Mirror the repository on GitHub under Apache-2.0.
+- [ ] Cut the signed `v0.1.0`+ release pipeline with Cosign multi-architecture OCI images and Helm charts.
 
 ## Possible Future Work
 
