@@ -1,0 +1,172 @@
+suite: Cadastrum server listener
+templates:
+  - configmap.yaml
+  - deployment.yaml
+  - servicemonitor.yaml
+  - route.yaml
+tests:
+  - it: serves HTTPS for passthrough traffic, probes and scrapes
+    values: [../ci/test-values.yaml]
+    asserts:
+      - matchRegex:
+          path: data["cadastrum.toml"]
+          pattern: '\[server\.tls\]\s+cert_path = "/etc/cadastrum/tls/tls\.crt"\s+key_path = "/etc/cadastrum/tls/tls\.key"'
+        template: configmap.yaml
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: tls
+            mountPath: /etc/cadastrum/tls
+            readOnly: true
+        template: deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet
+          value: {path: /healthz, port: http, scheme: HTTPS}
+        template: deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet
+          value: {path: /readyz, port: http, scheme: HTTPS}
+        template: deployment.yaml
+      - equal:
+          path: spec.endpoints[0].scheme
+          value: https
+        template: servicemonitor.yaml
+      - equal:
+          path: spec.tls.termination
+          value: passthrough
+        template: route.yaml
+
+  - it: keeps the listener, probes and scrapes on HTTP behind an edge Route
+    values: [../ci/edge-values.yaml]
+    asserts:
+      - matchRegex:
+          path: data["cadastrum.toml"]
+          pattern: '\[server\]'
+        template: configmap.yaml
+      - notMatchRegex:
+          path: data["cadastrum.toml"]
+          pattern: '\[server\.tls\]|cert_path|key_path'
+        template: configmap.yaml
+      - notContains:
+          path: spec.template.spec.volumes
+          content: {name: tls}
+          any: true
+        template: deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.scheme
+          value: HTTP
+        template: deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.scheme
+          value: HTTP
+        template: deployment.yaml
+      - equal:
+          path: spec.endpoints[0].scheme
+          value: http
+        template: servicemonitor.yaml
+      - equal:
+          path: spec.tls.termination
+          value: edge
+        template: route.yaml
+
+  - it: uses the configured target port and TLS mount for a reencrypt Route
+    values: [../ci/test-values.yaml]
+    set:
+      route.tls.termination: reencrypt
+      service.targetPort: 8443
+      tls.mountPath: /run/tls
+      config: |
+        [database]
+        url = "${CADASTRUM_DATABASE_URL}"
+        [server.tls]
+        cert_path = "/run/tls/tls.crt"
+        key_path = "/run/tls/tls.key"
+        reload_interval_seconds = 30
+    asserts:
+      - matchRegex:
+          path: data["cadastrum.toml"]
+          pattern: 'listen = "0\.0\.0\.0:8443"'
+        template: configmap.yaml
+      - matchRegex:
+          path: data["cadastrum.toml"]
+          pattern: '\[server\.tls\]\s+cert_path = "/run/tls/tls\.crt"\s+key_path = "/run/tls/tls\.key"\s+reload_interval_seconds = 30'
+        template: configmap.yaml
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: tls, mountPath: /run/tls, readOnly: true}
+        template: deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content: {name: http, containerPort: 8443, protocol: TCP}
+        template: deployment.yaml
+      - equal:
+          path: spec.tls.termination
+          value: reencrypt
+        template: route.yaml
+
+  # The Deployment renders the ConfigMap for its checksum before Helm emits it.
+  - it: rejects backend TLS without a Secret
+    template: deployment.yaml
+    set:
+      tls.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: tls.existingSecret is required when tls.enabled is true
+
+  - it: rejects a listener on a different port from the probes
+    template: deployment.yaml
+    set:
+      config: 'server.listen = "0.0.0.0:9000"'
+    asserts:
+      - failedTemplate:
+          errorMessage: config server.listen port must match service.targetPort
+
+  - it: rejects mandatory client certificates for the health probes
+    template: deployment.yaml
+    values: [../ci/test-values.yaml]
+    set:
+      config: 'server.tls.client_ca_path = "/etc/cadastrum/tls/ca.crt"'
+    asserts:
+      - failedTemplate:
+          errorMessage: config server.tls.client_ca_path requires client certificates that HTTP probes cannot present
+
+  - it: rejects conflicting custom certificate paths
+    template: deployment.yaml
+    values: [../ci/test-values.yaml]
+    set:
+      config: |
+        [server.tls]
+        cert_path = "/other/cert.pem"
+        key_path = "/other/key.pem"
+    asserts:
+      - failedTemplate:
+          errorMessage: config server.tls.cert_path must match /etc/cadastrum/tls/tls.crt
+
+  - it: rejects inline server TLS behind an edge Route
+    template: deployment.yaml
+    values: [../ci/edge-values.yaml]
+    set:
+      config: |
+        [server]
+        tls = { cert_path = "/cert.pem", key_path = "/key.pem" }
+    asserts:
+      - failedTemplate:
+          errorMessage: config [server.tls] requires tls.enabled=true
+
+  - it: rejects edge termination with an HTTPS backend
+    template: route.yaml
+    values: [../ci/test-values.yaml]
+    set:
+      route.tls.termination: edge
+    asserts:
+      - failedTemplate:
+          errorMessage: route.tls.termination must be passthrough or reencrypt when tls.enabled is true
+
+  - it: rejects passthrough with an HTTP backend
+    template: route.yaml
+    values: [../ci/edge-values.yaml]
+    set:
+      route.tls.termination: passthrough
+    asserts:
+      - failedTemplate:
+          errorMessage: route.tls.termination must be edge when tls.enabled is false
