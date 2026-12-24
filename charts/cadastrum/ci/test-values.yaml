@@ -15,3 +15,5 @@ tls:
 route:
   enabled: true
   host: cadastrum.example.internal
+  tls:
+    termination: passthrough

@@ -1,4 +1,12 @@
 {{- if .Values.route.enabled -}}
+{{- $termination := (.Values.route.tls | default dict).termination | default "" -}}
+{{- if .Values.tls.enabled -}}
+  {{- if not (has $termination (list "passthrough" "reencrypt")) -}}
+    {{- fail "route.tls.termination must be passthrough or reencrypt when tls.enabled is true" -}}
+  {{- end -}}
+{{- else if and .Values.route.tls (ne $termination "edge") -}}
+  {{- fail "route.tls.termination must be edge when tls.enabled is false" -}}
+{{- end -}}
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:

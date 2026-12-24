@@ -54,7 +54,6 @@ existingSecret: cadastrum-secrets
 
 config: |
   [server]
-  listen = "0.0.0.0:8080"
   enable_ui = true
   enable_mcp = true
   sync_poll_seconds = 30
@@ -135,37 +134,51 @@ helm upgrade --install cadastrum ./charts/cadastrum \
 
 Cadastrum's HTTPS listener supports TLS 1.2 and TLS 1.3. TLS 1.3 prefers
 hybrid post-quantum key exchange (`X25519MLKEM768`) when the client supports it.
-Mount a TLS Secret containing `tls.crt` and `tls.key`. Cadastrum reloads
-certificate changes without a pod restart.
+
+For HTTPS on the pod, create a Secret named `cadastrum-tls` in the release
+namespace with the certificate chain in `tls.crt` and the matching private key
+in `tls.key`. Add these settings to `values-prod.yaml`. The `route` block is
+for OpenShift only. Omit it if you do not need a Route.
 
 ```yaml
 tls:
   enabled: true
   existingSecret: cadastrum-tls
-  mountPath: /etc/cadastrum/tls
+route:
+  enabled: true
+  host: cadastrum.example.internal
+  tls:
+    termination: passthrough
 ```
 
-Then enable `[server.tls]` inside `config`:
+Leave `[server.tls]` out of `config`. The chart mounts the Secret read-only
+at `tls.mountPath`. With the default mount, Helm renders this TOML in the
+ConfigMap.
 
 ```toml
 [server.tls]
-cert_path = "/etc/cadastrum/tls/tls.crt"
-key_path = "/etc/cadastrum/tls/tls.key"
-reload_interval_seconds = 60
+  cert_path = "/etc/cadastrum/tls/tls.crt"
+  key_path = "/etc/cadastrum/tls/tls.key"
 ```
 
-Setting `client_ca_path` enables mutual TLS on **every connection**. The
-`/healthz` and `/readyz` probes and the Prometheus scrape of `/metrics` must
-also present a trusted client certificate. The chart's default probes and
-ServiceMonitor do not send client certificates. Omit `client_ca_path` until
-all clients can present them.
+Cadastrum reloads certificate changes without a pod restart. Helm rejects
+`client_ca_path` because the health probes cannot present client certificates.
+See the [Helm chart reference](/reference/chart) for listener defaults and
+validation rules.
 
 ## OpenShift Route & observability
 
-- **Probes:** Liveness checks `GET /healthz`; readiness checks `GET /readyz`
-  (verifying PostgreSQL connectivity).
-- **OpenShift Route:** Set `route.enabled: true` and `route.host` to render an
-  edge-terminated (or reencrypt) OpenShift `Route` with HTTP-to-HTTPS redirect.
+When you enable a Route, `route.tls.termination` must match the pod listener.
+
+- With `tls.enabled: true`, use `passthrough` to present the pod certificate
+  to clients or `reencrypt` to open a separate TLS connection from the router
+  to the pod. Both health probes and the ServiceMonitor scrape use HTTPS.
+- For the default `edge` termination, set `tls.enabled: false` and omit
+  `[server.tls]`. TLS ends at the router. Traffic to the pod, both probes
+  and the ServiceMonitor scrape use HTTP.
+
+Liveness checks `GET /healthz`. Readiness checks `GET /readyz`, which verifies
+PostgreSQL connectivity.
 
 ### Prometheus metrics and alerts
 

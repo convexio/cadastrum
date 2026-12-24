@@ -35,6 +35,7 @@ securityContext:
 service:
   type: ClusterIP
   port: 8080
+  # Listener port. Any explicit server.listen in config must use this port.
   targetPort: 8080
   annotations: {}
 
@@ -46,11 +47,10 @@ resources:
     cpu: "1"
     memory: 512Mi
 
-# Cadastrum configuration rendered into /etc/cadastrum/cadastrum.toml.
-# Supply secrets via `existingSecret` (mounted as env vars or /run/secrets).
+# TOML for /etc/cadastrum/cadastrum.toml. The chart sets server.listen by
+# default and adds [server.tls] when tls.enabled is true.
 config: |
   [server]
-  listen = "0.0.0.0:8080"
   enable_ui = true
   enable_mcp = true
   sync_poll_seconds = 30
@@ -67,10 +67,12 @@ config: |
 # Name of an existing Secret containing CADASTRUM_DATABASE_URL and bearer tokens.
 existingSecret: ""
 
-# Optional TLS Secret containing tls.crt, tls.key, and optional ca.crt.
 tls:
+  # Use HTTPS for the server, health probes and ServiceMonitor scrape.
   enabled: false
+  # Required for HTTPS. The Secret must contain tls.crt and tls.key.
   existingSecret: ""
+  # Absolute directory for the read-only Secret mount and generated TLS paths.
   mountPath: /etc/cadastrum/tls
 
 # Writable scratch volume for atomic enrichment exports when readOnlyRootFilesystem is enabled.
@@ -110,6 +112,7 @@ route:
   host: ""
   annotations: {}
   tls:
+    # HTTP backends use edge. HTTPS backends require passthrough or reencrypt.
     termination: edge
     insecureEdgeTerminationPolicy: Redirect
 

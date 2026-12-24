@@ -77,9 +77,9 @@ spec:
             - name: enrichment
               mountPath: {{ .Values.enrichmentVolume.mountPath }}
             {{- end }}
-            {{- if and .Values.tls.enabled .Values.tls.existingSecret }}
+            {{- if .Values.tls.enabled }}
             - name: tls
-              mountPath: {{ .Values.tls.mountPath }}
+              mountPath: {{ .Values.tls.mountPath | quote }}
               readOnly: true
             {{- end }}
       volumes:
@@ -94,10 +94,10 @@ spec:
           emptyDir:
             sizeLimit: {{ .Values.enrichmentVolume.sizeLimit }}
         {{- end }}
-        {{- if and .Values.tls.enabled .Values.tls.existingSecret }}
+        {{- if .Values.tls.enabled }}
         - name: tls
           secret:
-            secretName: {{ .Values.tls.existingSecret }}
+            secretName: {{ required "tls.existingSecret is required when tls.enabled is true" .Values.tls.existingSecret | quote }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

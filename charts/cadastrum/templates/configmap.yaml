@@ -1,3 +1,33 @@
+{{- $config := fromToml .Values.config -}}
+{{- with $config.Error }}{{ fail (printf "invalid config TOML: %s" .) }}{{ end -}}
+{{- $server := $config.server | default dict -}}
+{{- $port := printf ":%v" .Values.service.targetPort -}}
+{{- if not $server.listen -}}
+  {{- $_ := set $server "listen" (printf "0.0.0.0%s" $port) -}}
+{{- else if not (hasSuffix $port $server.listen) -}}
+  {{- fail "config server.listen port must match service.targetPort" -}}
+{{- end -}}
+{{- if .Values.tls.enabled -}}
+  {{- $mount := .Values.tls.mountPath | default "" | trimSuffix "/" -}}
+  {{- if not (isAbs $mount) -}}
+    {{- fail "tls.mountPath must be an absolute directory when tls.enabled is true" -}}
+  {{- end -}}
+  {{- $tls := $server.tls | default dict -}}
+  {{- range $field, $file := dict "cert_path" "tls.crt" "key_path" "tls.key" -}}
+    {{- $path := printf "%s/%s" $mount $file -}}
+    {{- if and (hasKey $tls $field) (ne (get $tls $field) $path) -}}
+      {{- fail (printf "config server.tls.%s must match %s" $field $path) -}}
+    {{- end -}}
+    {{- $_ := set $tls $field $path -}}
+  {{- end -}}
+  {{- if hasKey $tls "client_ca_path" -}}
+    {{- fail "config server.tls.client_ca_path requires client certificates that HTTP probes cannot present" -}}
+  {{- end -}}
+  {{- $_ := set $server "tls" $tls -}}
+{{- else if hasKey $server "tls" -}}
+  {{- fail "config [server.tls] requires tls.enabled=true" -}}
+{{- end -}}
+{{- $_ := set $config "server" $server -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,4 +36,4 @@ metadata:
     {{- include "cadastrum.labels" . | nindent 4 }}
 data:
   cadastrum.toml: |
-    {{- .Values.config | nindent 4 }}
+    {{- $config | toToml | nindent 4 }}

@@ -1,0 +1,8 @@
+existingSecret: cadastrum-secrets
+serviceMonitor:
+  enabled: true
+route:
+  enabled: true
+  host: cadastrum.example.internal
+  tls:
+    termination: edge
