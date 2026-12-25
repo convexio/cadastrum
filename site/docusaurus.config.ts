@@ -118,7 +118,11 @@ const config: Config = {
 		mermaid: createMermaidThemeConfig(),
 		footer: createConvexioFooter({
 			productName: 'Cadastrum',
-			productOrigin: 'https://www.cadastrum.dev',
+			// TODO(docs-kit): restore `productOrigin: 'https://www.cadastrum.dev'` once
+			// createConvexioFooter links /en/sicherheit for locale 'en' (needs a
+			// @ops/docs-kit patch release after 0.2.2). With productOrigin the kit links
+			// /en/security, which the website does not serve; without it the footer
+			// falls back to the Convexio group trust page.
 			columns: [
 				{
 					title: 'Documentation',
