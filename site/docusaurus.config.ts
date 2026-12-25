@@ -1,35 +1,16 @@
 import type { Config } from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
 import type * as OpenApi from 'docusaurus-plugin-openapi-docs';
+import {
+	createCodeTheme,
+	createConvexioFooter,
+	createFasterFuture,
+	createMermaidThemeConfig,
+	LIGHT_CODE_COLORS
+} from '@ops/docs-kit/config';
 import { themes as prism } from 'prism-react-renderer';
 
 const siteUrl = (process.env.CADASTRUM_SITE_URL ?? 'https://docs.cadastrum.dev').replace(/\/+$/, '');
-
-const lightCodeColors: Record<string, string> = {
-	'#36acaa': '#167875',
-	'#00a4db': '#006e96',
-	'#d73a49': '#bd2c3c',
-	'#e3116c': '#bd0e5a'
-};
-
-const codeTheme = (theme: typeof prism.github, colors: Record<string, string> = {}) => ({
-	...theme,
-	plain: {
-		...theme.plain,
-		color: 'var(--cad-docs-foreground)',
-		backgroundColor: 'var(--cad-docs-code-background)'
-	},
-	styles: [
-		...theme.styles.map(({ types, style }) => ({
-			types,
-			style: { ...style, ...(style.color && { color: colors[style.color] ?? style.color }) }
-		})),
-		{
-			types: ['comment', 'prolog', 'doctype', 'cdata'],
-			style: { color: 'var(--cad-docs-muted-foreground)' }
-		}
-	]
-});
 
 const config: Config = {
 	title: 'Cadastrum',
@@ -39,22 +20,7 @@ const config: Config = {
 	baseUrl: process.env.CADASTRUM_SITE_BASE ?? '/',
 	onBrokenLinks: 'throw',
 	onBrokenAnchors: 'throw',
-	future: {
-		v4: {
-			removeLegacyPostBuildHeadAttribute: true
-		},
-		faster: {
-			swcJsLoader: true,
-			swcJsMinimizer: true,
-			swcHtmlMinimizer: true,
-			lightningCssMinimizer: true,
-			mdxCrossCompilerCache: true,
-			rspackBundler: true,
-			rspackPersistentCache: true,
-			ssgWorkerThreads: true,
-			gitEagerVcs: false
-		}
-	},
+	future: createFasterFuture(),
 	markdown: {
 		format: 'detect',
 		mermaid: true,
@@ -149,11 +115,15 @@ const config: Config = {
 				{ href: 'https://github.com/convexio/cadastrum', label: 'GitHub', position: 'right' }
 			]
 		},
-		mermaid: { theme: { light: 'neutral', dark: 'dark' } },
-		footer: {
-			style: 'dark',
-			logo: { alt: '', src: 'img/cadastrum-mark.svg', width: 32, height: 32 },
-			links: [
+		mermaid: createMermaidThemeConfig(),
+		footer: createConvexioFooter({
+			productName: 'Cadastrum',
+			// TODO(docs-kit): restore `productOrigin: 'https://www.cadastrum.dev'` once
+			// createConvexioFooter links /en/sicherheit for locale 'en' (needs a
+			// @ops/docs-kit patch release after 0.2.2). With productOrigin the kit links
+			// /en/security, which the website does not serve; without it the footer
+			// falls back to the Convexio group trust page.
+			columns: [
 				{
 					title: 'Documentation',
 					items: [
@@ -178,16 +148,14 @@ const config: Config = {
 						{ label: 'API Reference', to: '/api/cadastrum-api' },
 						{ label: 'Kubernetes & Helm', to: '/kubernetes' },
 						{ label: 'Cadastrum Website', href: 'https://www.cadastrum.dev/' },
-						{ label: 'GitHub', href: 'https://github.com/convexio/cadastrum' },
-						{ label: 'Convexio', href: 'https://www.convexio.de/' }
+						{ label: 'GitHub', href: 'https://github.com/convexio/cadastrum' }
 					]
 				}
-			],
-			copyright: `© ${new Date().getFullYear()} Convexio GmbH · Cadastrum`
-		},
+			]
+		}),
 		prism: {
-			theme: codeTheme(prism.github, lightCodeColors),
-			darkTheme: codeTheme(prism.dracula),
+			theme: createCodeTheme(prism.github, LIGHT_CODE_COLORS),
+			darkTheme: createCodeTheme(prism.dracula),
 			additionalLanguages: ['toml', 'bash', 'json', 'yaml', 'rust', 'sql', 'ini']
 		}
 	} satisfies Preset.ThemeConfig
