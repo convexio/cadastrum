@@ -28,8 +28,5 @@ Checked items are implemented in this repository. Version numbers identify miles
 - [x] Use Cadastrum inventory in Excubio for event correlation and problem reporting.
 - [x] Connect Strataplane directly to the catalog and manage enrichment delivery.
 - [x] Mirror the repository on GitHub under Apache-2.0.
+- [x] Replicas elect one scheduler leader with a PostgreSQL advisory lock, so scheduled imports run on one replica at a time.
 - [ ] Cut the signed `v0.1.0`+ release pipeline with Cosign multi-architecture OCI images and Helm charts.
-
-## Possible Future Work
-
-- [ ] Elect a leader to coordinate scheduled imports across replicas.

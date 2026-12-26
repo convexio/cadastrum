@@ -1,4 +1,13 @@
 # Default values for Cadastrum.
+
+# Number of Cadastrum replicas. Every replica serves the API, Explorer,
+# enrichment downloads, /mcp, /metrics, and probes. With two or more replicas,
+# a PostgreSQL session-level advisory lock elects one leader that runs the
+# scheduled pull-source imports. A standby takes over on its next
+# sync_poll_seconds tick when the leader stops or loses its database
+# connection. Each replica opens one PostgreSQL connection for the election in
+# addition to database.max_connections. Connect directly or through a
+# session-mode pooler, because transaction-mode pooling drops session locks.
 replicaCount: 1
 
 image:

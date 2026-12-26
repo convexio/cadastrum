@@ -1,16 +1,17 @@
 //! Cyclic background source scheduler and on-demand sync orchestrator.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cadastrum_core::{SourceConfig, SourceKind};
 use cadastrum_sources::fetch_source;
-use cadastrum_store::ImportOutcome;
+use cadastrum_store::{ImportOutcome, LeaderElection};
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 use utoipa::ToSchema;
 
-use crate::metrics::SourceOutcomeLabels;
+use crate::metrics::{Metrics, SourceOutcomeLabels};
 use crate::{AppState, reconcile_and_publish};
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -156,8 +157,39 @@ pub async fn run_sync_once(state: &AppState, only_source: Option<&str>) -> Resul
     run_sync_batch(state, targets).await
 }
 
-/// Spawns the cyclic background sync task that polls all due sources concurrently on
-/// `sync_poll_seconds` and reconciles once per tick when any source changed.
+/// Runs `cycle` on every tick for as long as this replica holds scheduler leadership.
+///
+/// Standbys only probe the advisory lock, so leadership gates this task alone
+/// and never the HTTP service path. `cadastrum_scheduler_leader` and one log
+/// line per transition report which role the replica has.
+pub(crate) async fn run_leader_gated<F, Fut>(mut election: LeaderElection, period: Duration, metrics: Arc<Metrics>, mut cycle: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let lock_key = election.key();
+    let mut ticker = tokio::time::interval(period);
+    loop {
+        ticker.tick().await;
+        let was_leader = election.is_leader();
+        let is_leader = election.tick().await;
+        if is_leader != was_leader {
+            metrics.scheduler_leader.set(i64::from(is_leader));
+            if is_leader {
+                tracing::info!(lock_key, leader = true, "scheduler leadership acquired; this replica runs scheduled imports");
+            } else {
+                tracing::warn!(lock_key, leader = false, "scheduler leadership lost; this replica stands by");
+            }
+        }
+        if is_leader {
+            cycle().await;
+        }
+    }
+}
+
+/// Spawns the cyclic background sync task. On every `sync_poll_seconds` tick the
+/// replica holding the PostgreSQL advisory leader lock polls all due sources
+/// concurrently and reconciles once when any source changed. Other replicas stand by.
 pub fn spawn_scheduler(state: AppState) {
     let poll_secs = state.config.server.sync_poll_seconds.max(5);
     crate::retention::spawn_pruner(state.clone());
@@ -165,28 +197,29 @@ pub fn spawn_scheduler(state: AppState) {
     if !has_pull_sources {
         return;
     }
-    tokio::spawn(async move {
-        let mut last_run: HashMap<String, Instant> = HashMap::new();
-        let mut ticker = tokio::time::interval(Duration::from_secs(poll_secs));
-        loop {
-            ticker.tick().await;
-            let now = Instant::now();
-            let due_sources: Vec<SourceConfig> = state
-                .config
-                .sources
-                .iter()
-                .filter(|s| {
-                    s.enabled
-                        && s.kind != SourceKind::Push
-                        && last_run.get(&s.name).is_none_or(|prev| now.duration_since(*prev) >= Duration::from_secs(s.schedule_seconds.max(10)))
-                })
-                .cloned()
-                .collect();
+    let election = LeaderElection::for_scheduler(state.store.pool().clone());
+    let metrics = Arc::clone(&state.metrics);
+    let mut last_run: HashMap<String, Instant> = HashMap::new();
+    tokio::spawn(run_leader_gated(election, Duration::from_secs(poll_secs), metrics, move || {
+        let now = Instant::now();
+        let due_sources: Vec<SourceConfig> = state
+            .config
+            .sources
+            .iter()
+            .filter(|s| {
+                s.enabled
+                    && s.kind != SourceKind::Push
+                    && last_run.get(&s.name).is_none_or(|prev| now.duration_since(*prev) >= Duration::from_secs(s.schedule_seconds.max(10)))
+            })
+            .cloned()
+            .collect();
+        for src in &due_sources {
+            last_run.insert(src.name.clone(), now);
+        }
+        let state = state.clone();
+        async move {
             if due_sources.is_empty() {
-                continue;
-            }
-            for src in &due_sources {
-                last_run.insert(src.name.clone(), now);
+                return;
             }
             if let Ok(resp) = run_sync_batch(&state, due_sources).await
                 && resp.reconciled
@@ -194,5 +227,149 @@ pub fn spawn_scheduler(state: AppState) {
                 tracing::info!("background scheduler activated updated catalog snapshot");
             }
         }
-    });
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use cadastrum_core::{AuthConfig, CadastrumConfig, DatabaseConfig, SecretRef};
+    use cadastrum_store::{Store, TestDb};
+    use tokio::task::JoinHandle;
+    use tower::ServiceExt;
+
+    use crate::auth::AuthState;
+
+    const TICK: Duration = Duration::from_millis(40);
+    const DEADLINE: Duration = Duration::from_secs(20);
+
+    /// Counts cycles running at the same moment across all replicas.
+    #[derive(Default)]
+    struct CycleProbe {
+        running: AtomicUsize,
+        overlaps: AtomicUsize,
+    }
+
+    struct Running<'a>(&'a CycleProbe);
+
+    impl Drop for Running<'_> {
+        fn drop(&mut self) {
+            self.0.running.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    struct Replica {
+        cycles: Arc<AtomicUsize>,
+        metrics: Arc<Metrics>,
+        task: JoinHandle<()>,
+    }
+
+    impl Replica {
+        fn cycles(&self) -> usize {
+            self.cycles.load(Ordering::SeqCst)
+        }
+    }
+
+    /// One replica's scheduler loop. Each cycle outlasts a tick so overlapping replicas would be caught.
+    async fn spawn_replica(db: &TestDb, probe: &Arc<CycleProbe>) -> Replica {
+        let store = Store::connect(db.url(), 2).await.unwrap();
+        let cycles = Arc::new(AtomicUsize::new(0));
+        let metrics = Arc::new(Metrics::new());
+        let (counter, probe) = (Arc::clone(&cycles), Arc::clone(probe));
+        let task = tokio::spawn(run_leader_gated(LeaderElection::for_scheduler(store.pool().clone()), TICK, Arc::clone(&metrics), move || {
+            let (counter, probe) = (Arc::clone(&counter), Arc::clone(&probe));
+            async move {
+                if probe.running.fetch_add(1, Ordering::SeqCst) > 0 {
+                    probe.overlaps.fetch_add(1, Ordering::SeqCst);
+                }
+                let _running = Running(&probe);
+                tokio::time::sleep(TICK * 2).await;
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+        Replica { cycles, metrics, task }
+    }
+
+    async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < DEADLINE, "timed out waiting until {what}");
+            tokio::time::sleep(TICK / 4).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduled_cycles_run_on_one_replica_and_fail_over_when_the_leader_dies() {
+        let db = TestDb::create().await;
+        let probe = Arc::new(CycleProbe::default());
+        let a = spawn_replica(&db, &probe).await;
+        let b = spawn_replica(&db, &probe).await;
+
+        wait_until("six scheduled cycles ran", || a.cycles() + b.cycles() >= 6).await;
+        assert_eq!(probe.overlaps.load(Ordering::SeqCst), 0, "two replicas ran a scheduled cycle at the same time");
+        let (leader, standby) = if a.cycles() > 0 { (a, b) } else { (b, a) };
+        assert_eq!(standby.cycles(), 0, "the standby must not run scheduled cycles");
+        assert_eq!(leader.metrics.scheduler_leader.get(), 1);
+        assert_eq!(standby.metrics.scheduler_leader.get(), 0);
+
+        // The leader replica dies: its task and its lock connection go away.
+        leader.task.abort();
+        let ran_before_death = leader.cycles.load(Ordering::SeqCst);
+        let _ = leader.task.await;
+
+        wait_until("the standby runs scheduled cycles", || standby.cycles() >= 2).await;
+        assert_eq!(standby.metrics.scheduler_leader.get(), 1);
+        assert_eq!(leader.cycles.load(Ordering::SeqCst), ran_before_death, "a dead leader runs no further cycles");
+        assert_eq!(probe.overlaps.load(Ordering::SeqCst), 0);
+        standby.task.abort();
+    }
+
+    #[tokio::test]
+    async fn standby_replica_keeps_serving_read_endpoints() {
+        let db = TestDb::create().await;
+        let store = Store::connect(db.url(), 4).await.unwrap();
+        store.migrate().await.unwrap();
+
+        // Another replica already leads.
+        let mut leader = LeaderElection::for_scheduler(Store::connect(db.url(), 2).await.unwrap().pool().clone());
+        assert!(leader.tick().await);
+
+        let cfg = CadastrumConfig {
+            server: Default::default(),
+            database: DatabaseConfig { url: SecretRef(db.url().to_owned()), max_connections: 4 },
+            auth: AuthConfig { allow_anonymous_read: true, ..Default::default() },
+            model: Default::default(),
+            retention: Default::default(),
+            sources: vec![],
+            enrichment: vec![],
+            target_views: vec![],
+        };
+        let state = AppState { auth: AuthState::from_config(&cfg.auth).unwrap(), config: Arc::new(cfg), store, metrics: Arc::new(Metrics::new()) };
+
+        let cycles = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&cycles);
+        let scheduler =
+            tokio::spawn(run_leader_gated(LeaderElection::for_scheduler(state.store.pool().clone()), TICK, Arc::clone(&state.metrics), move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(())
+            }));
+        tokio::time::sleep(TICK * 8).await;
+
+        let app = crate::router(state.clone());
+        for path in ["/healthz", "/readyz", "/metrics", "/api/v1/snapshots", "/api/v1/entities", "/api/v1/openapi.json", "/"] {
+            let r = app.clone().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(r.status(), StatusCode::OK, "standby must serve GET {path}");
+        }
+        let mcp =
+            Request::post("/mcp").header("content-type", "application/json").body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)).unwrap();
+        assert_eq!(app.clone().oneshot(mcp).await.unwrap().status(), StatusCode::OK);
+
+        assert_eq!(cycles.load(Ordering::SeqCst), 0, "a standby must not run scheduled cycles");
+        assert!(state.metrics.render().contains("cadastrum_scheduler_leader 0"));
+        scheduler.abort();
+    }
 }
