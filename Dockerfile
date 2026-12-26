@@ -10,7 +10,7 @@ RUN npm ci --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
-FROM docker.io/library/rust:1.100-slim-bookworm AS rust-builder
+FROM docker.io/library/rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS rust-builder
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends \
       cmake clang pkg-config ca-certificates \
@@ -22,7 +22,7 @@ COPY --from=web-builder /src/web/build ./web/build
 RUN cargo build --locked --release -p cadastrum \
     && strip /src/target/release/cadastrum
 
-FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f AS runtime
 LABEL org.opencontainers.image.title="Cadastrum" \
       org.opencontainers.image.description="Operational entity and enrichment catalog on PostgreSQL" \
       org.opencontainers.image.licenses="Apache-2.0" \
