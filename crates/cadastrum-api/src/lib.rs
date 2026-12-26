@@ -4,6 +4,7 @@ pub mod auth;
 pub mod mcp;
 pub mod metrics;
 pub mod openapi;
+pub mod retention;
 pub mod scheduler;
 pub mod tls;
 
@@ -1069,8 +1070,13 @@ pub async fn admin_prune(State(state): State<AppState>, headers: HeaderMap) -> R
     if let Err(r) = require_scope(&state, &headers, Scope::Admin) {
         return r;
     }
-    match state.store.prune_history(state.config.retention.change_log_days, state.config.retention.snapshots_to_keep).await {
-        Ok(deleted) => Json(serde_json::json!({ "deleted_changes": deleted })).into_response(),
+    match retention::prune_and_record(&state).await {
+        Ok(report) => Json(serde_json::json!({
+            "deleted_changes": report.entity_changes,
+            "deleted_snapshots": report.snapshots,
+            "released_snapshot_archives": report.snapshot_archives,
+        }))
+        .into_response(),
         Err(e) => problem(StatusCode::INTERNAL_SERVER_ERROR, "Prune Error", e.to_string()),
     }
 }

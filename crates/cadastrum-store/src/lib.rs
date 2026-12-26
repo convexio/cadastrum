@@ -10,3 +10,6 @@ pub use store::{
     TargetRow, export_hosts_from_cached, query_targets_from_cached,
 };
 pub use testdb::TestDb;
+
+mod retention;
+pub use retention::{MIN_KEEP_SNAPSHOTS, PruneReport, RetentionPolicy};

@@ -13,6 +13,18 @@ pub struct SourceOutcomeLabels {
     pub outcome: String,
 }
 
+/// What a pruning run removed: `entity_change`, `snapshot` or `snapshot_archive`.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
+pub struct RetentionKindLabels {
+    pub kind: String,
+}
+
+/// Outcome of a pruning run: `success` or `failure`.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
+pub struct RetentionStatusLabels {
+    pub status: String,
+}
+
 pub struct Metrics {
     registry: Registry,
     pub imports_total: Family<SourceOutcomeLabels, Counter>,
@@ -24,6 +36,8 @@ pub struct Metrics {
     pub active_entities: Gauge,
     pub active_drifts: Gauge,
     pub active_quality_issues: Gauge,
+    pub retention_pruned_total: Family<RetentionKindLabels, Counter>,
+    pub retention_last_run_timestamp_seconds: Family<RetentionStatusLabels, Gauge>,
     pub tls_reloads_total: Counter,
 }
 
@@ -46,6 +60,8 @@ impl Metrics {
         let active_entities = Gauge::default();
         let active_drifts = Gauge::default();
         let active_quality_issues = Gauge::default();
+        let retention_pruned_total = Family::<RetentionKindLabels, Counter>::default();
+        let retention_last_run_timestamp_seconds = Family::<RetentionStatusLabels, Gauge>::default();
         let tls_reloads_total = Counter::default();
 
         registry.register("cadastrum_imports", "Total source imports by outcome", imports_total.clone());
@@ -61,6 +77,12 @@ impl Metrics {
         registry.register("cadastrum_active_entities", "Total active reconciled entities", active_entities.clone());
         registry.register("cadastrum_active_drifts", "Total desired-vs-actual drift findings", active_drifts.clone());
         registry.register("cadastrum_active_quality_issues", "Total reconciliation data-quality issues", active_quality_issues.clone());
+        registry.register("cadastrum_retention_pruned", "Total rows removed by retention pruning by kind", retention_pruned_total.clone());
+        registry.register(
+            "cadastrum_retention_last_run_timestamp_seconds",
+            "Unix time of the most recent retention pruning run by status",
+            retention_last_run_timestamp_seconds.clone(),
+        );
         registry.register("cadastrum_tls_reloads", "Total live TLS certificate reloads", tls_reloads_total.clone());
 
         Self {
@@ -74,6 +96,8 @@ impl Metrics {
             active_entities,
             active_drifts,
             active_quality_issues,
+            retention_pruned_total,
+            retention_last_run_timestamp_seconds,
             tls_reloads_total,
         }
     }

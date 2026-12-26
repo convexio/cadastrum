@@ -125,10 +125,50 @@ percentage check is skipped when the previous count is zero or unavailable.
 When a snapshot passes, Cadastrum activates it, records entity changes,
 and compiles enrichment bundles with a file or registry destination.
 
-Call `POST /api/v1/admin/prune` with an admin bearer token to delete
-`entity_change` rows older than `[retention].change_log_days`. The same call
-expires superseded snapshots beyond `[retention].snapshots_to_keep`.
-Cadastrum does not schedule pruning.
+## Prune old history
+
+Every activation adds a snapshot and `entity_change` rows. Enable scheduled
+pruning so a long-running deployment keeps bounded storage:
+
+```toml
+[retention]
+enabled = true
+keep_snapshots = 30
+snapshot_max_age = "90d"
+change_log_max_age = "90d"
+prune_interval = "1h"
+```
+
+`cadastrum serve` then prunes once at startup and again every
+`prune_interval`. A run deletes `entity_change` rows older than
+`change_log_max_age` and inactive snapshots older than `snapshot_max_age`.
+It also releases the stored archive of younger superseded snapshots outside
+`keep_snapshots`, which stay listed but can no longer be compared. The active
+snapshot and the `keep_snapshots` most recent snapshots (at least two) are
+never touched.
+
+Preview a run before you enable the schedule or tighten a limit:
+
+```console
+$ cadastrum prune --config cadastrum.toml --dry-run
+would prune: entity_changes=4 snapshots=3 snapshot_archives=1
+```
+
+Run `cadastrum prune` without `--dry-run`, or call
+`POST /api/v1/admin/prune` with an admin bearer token, to prune on demand.
+Both work with `enabled = false`.
+
+Each statement removes a bounded batch (up to 5,000 entity changes or 100
+snapshots) and commits on its own, so pruning never holds a long lock.
+Batches skip rows that another run has claimed, so repeated runs and runs on
+several replicas at once are safe.
+
+Scheduled and API-triggered runs report to `GET /metrics`:
+
+- `cadastrum_retention_pruned_total{kind}` counts removed rows by `kind`:
+  `entity_change`, `snapshot` or `snapshot_archive`.
+- `cadastrum_retention_last_run_timestamp_seconds{status}` holds the Unix
+  time of the latest run with `status` `success` or `failure`.
 
 ## Preview a merge offline
 

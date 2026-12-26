@@ -11,7 +11,7 @@ use cadastrum_api::{AppState, reconcile_and_publish, serve};
 use cadastrum_core::{CadastrumConfig, EnrichmentFormat, Import, ReconcileModel, SourceImport, merge};
 use cadastrum_enrich::{compile_bundle, write_atomic};
 use cadastrum_sources::fetch_source;
-use cadastrum_store::{MergeOutcome, Store};
+use cadastrum_store::{MergeOutcome, PruneReport, RetentionPolicy, Store};
 use clap::{ArgAction, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use jiff::Timestamp;
@@ -71,6 +71,14 @@ enum Action {
         #[arg(long)]
         source: Option<String>,
     },
+    /// Prune expired snapshot history and entity changes per `[retention]`.
+    Prune {
+        #[arg(short = 'c', long, env = "CADASTRUM_CONFIG")]
+        config: PathBuf,
+        /// Report what would be pruned without changing the database.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Push a canonical Import JSON file (or stdin via `-`) into a running Cadastrum server.
     Push {
         #[arg(long, env = "CADASTRUM_SERVER")]
@@ -128,6 +136,7 @@ async fn run(cli: Cli) -> Result<(), (u8, String)> {
                 { "name": "check-config", "effect": "local-read", "description": "Validate configuration file" },
                 { "name": "explain", "effect": "local-read", "description": "Offline reconciliation dry-run" },
                 { "name": "sync", "effect": "remote-run", "description": "Run source connectors and activate snapshot" },
+                { "name": "prune", "effect": "remote-write", "description": "Prune expired snapshot history and entity changes" },
                 { "name": "push", "effect": "remote-write", "description": "Push normalized Import JSON to /api/v1/ingest/{source}" },
                 { "name": "export-enrichment", "effect": "local-stage", "description": "Compile and write enrichment artifact" },
                 { "name": "completions", "effect": "local-read", "description": "Generate shell completions" },
@@ -256,6 +265,14 @@ async fn run(cli: Cli) -> Result<(), (u8, String)> {
             println!("{}", format_sync_output(cli.output, &merge_out));
             Ok(())
         }
+        Action::Prune { config, dry_run } => {
+            let cfg = CadastrumConfig::from_file(&config).map_err(|e| (3, e.to_string()))?;
+            let db_url = cfg.database.url.resolve("database.url").map_err(|e| (3, e.to_string()))?;
+            let store = Store::connect(&db_url, cfg.database.max_connections).await.map_err(|e| (1, e.to_string()))?;
+            let report = store.prune_history(&RetentionPolicy::from(&cfg.retention), dry_run).await.map_err(|e| (1, e.to_string()))?;
+            println!("{}", format_prune_output(cli.output, &report));
+            Ok(())
+        }
         Action::Push { server, source, file, token_file } => {
             let token = resolve_cli_token(token_file)?;
             let mut raw = Vec::new();
@@ -374,6 +391,19 @@ fn format_sync_output(output: OutputFormat, merge_out: &MergeOutcome) -> String 
             MergeOutcome::Unchanged { active_number } => format!("unchanged (active snapshot #{active_number})"),
             MergeOutcome::Rejected { snapshot_id, reason } => format!("rejected snapshot {snapshot_id}: {reason}"),
         },
+    }
+}
+
+fn format_prune_output(output: OutputFormat, report: &PruneReport) -> String {
+    match output {
+        OutputFormat::Json => serde_json::to_string_pretty(report).unwrap(),
+        OutputFormat::Table => format!(
+            "{}: entity_changes={} snapshots={} snapshot_archives={}",
+            if report.dry_run { "would prune" } else { "pruned" },
+            report.entity_changes,
+            report.snapshots,
+            report.snapshot_archives
+        ),
     }
 }
 

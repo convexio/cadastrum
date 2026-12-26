@@ -9,7 +9,8 @@ Checked items are implemented in this repository. Version numbers identify miles
 - [x] `cadastrum-core` provides TOML configuration, canonical records, a class taxonomy, graph traversal, and deterministic reconciliation compatible with Excubio’s inventory model. Property tests cover reconciliation.
 - [x] `cadastrum-store`: PostgreSQL 18 migrations (`cadastrum` + `catalog_v1` owner-rights views + `cadastrum_reader`), zstd NDJSON import/snapshot archives, atomic delta activation, `entity_change` TTL pruning, and PG 18 integration tests.
 - [x] `cadastrum-api` serves the HTTP API with scoped bearer tokens, push ingestion, OpenAPI 3.1, and Prometheus metrics. The distroless OCI image runs as a non-root user.
-- [x] The CLI includes `serve`, `migrate`, `sync`, `push`, `check-config`, `explain`, `export-enrichment`, `commands`, and `completions`.
+- [x] The CLI includes `serve`, `migrate`, `sync`, `prune`, `push`, `check-config`, `explain`, `export-enrichment`, `commands`, and `completions`.
+- [x] Opt-in `[retention]` pruning deletes expired snapshot history and `entity_change` rows in bounded batches, on a schedule inside `cadastrum serve` or on demand with `cadastrum prune [--dry-run]`.
 - [x] All non-daemon commands accept `-o json`. They return JSON results except for `completions`, which always writes a shell script.
 
 ### `v0.2.0` — Connectors & Enrichment Publisher
@@ -32,4 +33,3 @@ Checked items are implemented in this repository. Version numbers identify miles
 ## Possible Future Work
 
 - [ ] Elect a leader to coordinate scheduled imports across replicas.
-- [ ] Schedule automatic pruning of snapshot and change history.

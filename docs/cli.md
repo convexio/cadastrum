@@ -27,6 +27,7 @@ does not read a configuration file. Brackets indicate optional arguments.
 | `serve [--migrate[=true\|false]]` | Required | Start the HTTP or HTTPS server and schedule pull syncs. Migrations run at startup by default. Use `--migrate=false` to skip them. |
 | `migrate` | Required | Apply PostgreSQL migrations for the `cadastrum` schema and `catalog_v1` views, then exit. |
 | `sync [--source NAME]` | Required | Apply migrations, fetch enabled pull sources once and reconcile accepted imports. The filter limits fetching to one source. |
+| `prune [--dry-run]` | Required | Delete expired snapshot history and `entity_change` rows as [`[retention]`](configuration.md#retention) defines. `--dry-run` counts what a run would remove and changes nothing. Does not apply migrations. |
 | `push --source NAME --file PATH [--server URL] [--token-file PATH]` | — | Send a canonical `Import` JSON document to `POST /api/v1/ingest/{source}`. Use `--file -` for standard input. Supply a server and an ingester token as described below. |
 | `check-config [--resolve-secrets]` | Required | Validate the file offline. The flag also checks database, token and source secret references, including disabled sources. |
 | `explain SOURCE=PATH [SOURCE=PATH ...]` | Optional | Merge local `Import` JSON files offline. Omitting the configuration selects the default model. An empty precedence list gives earlier inputs priority. |
@@ -38,6 +39,12 @@ When exporting to a file, JSON output reports the path, entry count, checksum
 and whether the file changed. When exporting to standard output, `-o json`
 wraps CSV text in a JSON object under `content` and passes JSON v1 through
 unchanged.
+
+`prune` reports `entity_changes` and `snapshots` as deleted rows.
+`snapshot_archives` counts snapshots that keep their row but release their
+stored archive. `-o json` prints
+`{"dry_run": true, "entity_changes": 4, "snapshots": 3, "snapshot_archives": 1}`
+as an indented object.
 
 ## Environment variables and precedence
 

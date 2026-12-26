@@ -198,3 +198,8 @@ suffix, for example `cadastrum_source_sync_total`.
 Set `prometheusRule.enabled: true` to install the chart's three alerts,
 `CadastrumSnapshotRejected`, `CadastrumSourceSyncErrors`, and
 `CadastrumActiveDriftsHigh`.
+
+Retention pruning adds two more families, the counter
+`cadastrum_retention_pruned` and the gauge
+`cadastrum_retention_last_run_timestamp_seconds`. See
+[Prune old history](reconciliation.md#prune-old-history).

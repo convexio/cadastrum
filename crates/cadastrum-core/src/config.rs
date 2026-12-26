@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -160,24 +161,105 @@ pub struct ModelConfig {
     pub guards: BlastGuards,
 }
 
+/// Lifecycle retention for snapshot history and `entity_change` rows.
+///
+/// Unknown keys are rejected so a retired or misspelled setting cannot silently fall back to a default.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetentionConfig {
-    #[serde(default = "default_change_ttl_days")]
-    pub change_log_days: u32,
-    #[serde(default = "default_snapshot_keep")]
-    pub snapshots_to_keep: u32,
+    /// Prune on `prune_interval` inside `cadastrum serve`. Manual pruning works either way.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Most recent snapshots that keep their archive and are never deleted. Values below 2 behave as 2.
+    #[serde(default = "default_keep_snapshots")]
+    pub keep_snapshots: u32,
+    /// Inactive snapshots older than this are deleted once they fall outside `keep_snapshots`.
+    #[serde(default = "default_max_age", with = "duration_text")]
+    pub snapshot_max_age: Duration,
+    /// `entity_change` rows older than this are deleted.
+    #[serde(default = "default_max_age", with = "duration_text")]
+    pub change_log_max_age: Duration,
+    /// Pause between scheduled pruning runs.
+    #[serde(default = "default_prune_interval", with = "duration_text")]
+    pub prune_interval: Duration,
 }
 
-fn default_change_ttl_days() -> u32 {
-    90
-}
-fn default_snapshot_keep() -> u32 {
+const MINUTE: u64 = 60;
+const HOUR: u64 = 60 * MINUTE;
+const DAY: u64 = 24 * HOUR;
+
+fn default_keep_snapshots() -> u32 {
     30
+}
+fn default_max_age() -> Duration {
+    Duration::from_secs(90 * DAY)
+}
+fn default_prune_interval() -> Duration {
+    Duration::from_secs(HOUR)
 }
 
 impl Default for RetentionConfig {
     fn default() -> Self {
-        Self { change_log_days: default_change_ttl_days(), snapshots_to_keep: default_snapshot_keep() }
+        Self {
+            enabled: false,
+            keep_snapshots: default_keep_snapshots(),
+            snapshot_max_age: default_max_age(),
+            change_log_max_age: default_max_age(),
+            prune_interval: default_prune_interval(),
+        }
+    }
+}
+
+impl RetentionConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        let within = |key: &str, value: Duration, min: u64, max: u64| {
+            if (min..=max).contains(&value.as_secs()) {
+                return Ok(());
+            }
+            let (min, max) = (duration_text::format(Duration::from_secs(min)), duration_text::format(Duration::from_secs(max)));
+            Err(ConfigError::Validation(format!("retention.{key} must be between {min} and {max}")))
+        };
+        if self.keep_snapshots < 1 {
+            return Err(ConfigError::Validation("retention.keep_snapshots must be >= 1".into()));
+        }
+        within("snapshot_max_age", self.snapshot_max_age, HOUR, 3650 * DAY)?;
+        within("change_log_max_age", self.change_log_max_age, HOUR, 3650 * DAY)?;
+        within("prune_interval", self.prune_interval, MINUTE, 30 * DAY)
+    }
+}
+
+/// Durations written as a whole number and a unit: `45s`, `30m`, `6h`, `90d`, `2w`.
+mod duration_text {
+    use std::time::Duration;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    const UNITS: [(&str, u64); 5] = [("w", 604_800), ("d", 86_400), ("h", 3_600), ("m", 60), ("s", 1)];
+
+    pub(super) fn parse(text: &str) -> Option<Duration> {
+        let (unit, seconds) = UNITS.iter().find(|(unit, _)| text.ends_with(unit))?;
+        let digits = text.strip_suffix(unit)?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse::<u64>().ok()?.checked_mul(*seconds).map(Duration::from_secs)
+    }
+
+    /// Renders the largest unit that divides the duration exactly.
+    pub(super) fn format(value: Duration) -> String {
+        let secs = value.as_secs();
+        let (unit, seconds) = UNITS.iter().find(|(_, seconds)| secs > 0 && secs.is_multiple_of(*seconds)).unwrap_or(&UNITS[4]);
+        format!("{}{unit}", secs / seconds)
+    }
+
+    pub(super) fn serialize<S: Serializer>(value: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&format(*value))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        parse(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid duration '{text}': expected a whole number and a unit (s, m, h, d, w), e.g. \"90d\"")))
     }
 }
 
@@ -343,6 +425,7 @@ impl CadastrumConfig {
         {
             return Err(ConfigError::Validation("model.guards.max_change_pct must be in 0.0..=1.0".into()));
         }
+        self.retention.validate()?;
         let mut bundles = BTreeSet::new();
         for b in &self.enrichment {
             if !bundles.insert(b.name.as_str()) {
@@ -432,5 +515,43 @@ mod tests {
         let cfg = CadastrumConfig::from_toml_str(&toml).unwrap();
         cfg.validate_secrets().unwrap();
         assert_eq!(cfg.database.url.resolve("database.url").unwrap(), "postgres://cadastrum@localhost/cadastrum");
+    }
+
+    fn retention(body: &str) -> Result<RetentionConfig, ConfigError> {
+        CadastrumConfig::from_toml_str(&format!("[database]\nurl = \"postgres://localhost/cadastrum\"\n[retention]\n{body}")).map(|cfg| cfg.retention)
+    }
+
+    #[test]
+    fn retention_defaults_are_opt_in_and_durations_parse() {
+        let defaults = retention("").unwrap();
+        assert_eq!(defaults, RetentionConfig::default());
+        assert!(!defaults.enabled, "scheduled pruning must be opt-in");
+
+        let cfg = retention("enabled = true\nkeep_snapshots = 1\nsnapshot_max_age = \"2w\"\nchange_log_max_age = \"36h\"\nprune_interval = \"15m\"").unwrap();
+        let (snapshots, changes, interval) = (Duration::from_secs(14 * DAY), Duration::from_secs(36 * HOUR), Duration::from_secs(15 * MINUTE));
+        assert_eq!(
+            cfg,
+            RetentionConfig { enabled: true, keep_snapshots: 1, snapshot_max_age: snapshots, change_log_max_age: changes, prune_interval: interval }
+        );
+        assert_eq!(serde_json::to_value(&cfg).unwrap()["change_log_max_age"], "36h");
+    }
+
+    #[test]
+    fn retention_rejects_out_of_bounds_and_unknown_settings() {
+        for (body, expected) in [
+            ("keep_snapshots = 0", "retention.keep_snapshots must be >= 1"),
+            ("keep_snapshots = -1", "invalid value"),
+            ("snapshot_max_age = \"59m\"", "retention.snapshot_max_age must be between 1h and 3650d"),
+            ("change_log_max_age = \"3651d\"", "retention.change_log_max_age must be between 1h and 3650d"),
+            ("prune_interval = \"59s\"", "retention.prune_interval must be between 1m and 30d"),
+            ("prune_interval = \"31d\"", "retention.prune_interval must be between 1m and 30d"),
+            ("prune_interval = \"hourly\"", "invalid duration 'hourly'"),
+            ("prune_interval = 3600", "invalid type"),
+            ("snapshot_max_age = \"1.5d\"", "invalid duration '1.5d'"),
+            ("change_log_days = 90", "unknown field `change_log_days`"),
+        ] {
+            let err = retention(body).expect_err(body).to_string();
+            assert!(err.contains(expected), "{body}: expected '{expected}' in '{err}'");
+        }
     }
 }

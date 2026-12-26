@@ -160,6 +160,7 @@ pub async fn run_sync_once(state: &AppState, only_source: Option<&str>) -> Resul
 /// `sync_poll_seconds` and reconciles once per tick when any source changed.
 pub fn spawn_scheduler(state: AppState) {
     let poll_secs = state.config.server.sync_poll_seconds.max(5);
+    crate::retention::spawn_pruner(state.clone());
     let has_pull_sources = state.config.sources.iter().any(|s| s.enabled && s.kind != SourceKind::Push);
     if !has_pull_sources {
         return;
