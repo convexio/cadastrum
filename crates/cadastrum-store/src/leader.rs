@@ -139,10 +139,20 @@ impl LeaderElection {
         self.conn = None;
     }
 
-    /// Gives up leadership by closing the dedicated session.
+    /// Gives up leadership: releases the lock, then closes the dedicated session.
+    ///
+    /// Closing a session only asks PostgreSQL to end it, and the lock stays
+    /// held until that backend has exited, which can be after the close
+    /// returns. Releasing the lock first lets a standby take it as soon as
+    /// this call returns. If the release fails, closing the session still
+    /// releases the lock once the backend is gone.
     pub async fn resign(&mut self) {
         self.leader = false;
-        if let Some(conn) = self.conn.take() {
+        if let Some(mut conn) = self.conn.take() {
+            // The session is dedicated to this lock, so it holds no other advisory lock.
+            if let Err(err) = sqlx::query("SELECT pg_advisory_unlock_all()").execute(&mut conn).await {
+                tracing::warn!(error = %err, "scheduler leader lock was not released explicitly; closing the lock session releases it");
+            }
             let _ = sqlx::Connection::close(conn).await;
         }
     }
@@ -208,6 +218,13 @@ mod tests {
         let mut other = LeaderElection::with_key(PgPool::connect(db.url()).await.unwrap(), a.key().wrapping_add(1));
         assert!(other.tick().await);
 
+        // A standby that resigns ends only its own session.
+        b.resign().await;
+        assert!(a.tick().await, "a resigning standby leaves the leader's lock alone");
+        assert!(!b.tick().await);
+
+        // Resigning releases the lock before it returns, so the very next
+        // standby tick takes over without waiting for the session to end.
         a.resign().await;
         assert!(!a.is_leader());
         assert!(b.tick().await, "standby takes over after the leader resigns");
