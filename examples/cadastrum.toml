@@ -26,7 +26,6 @@ allow_anonymous_read = false
 
 [model]
 precedence = ["cmdb_sql", "infoblox", "ldap_computers", "k8s_prod", "aap_prod", "strataplane"]
-max_merge_size = 8
 
 [model.guards]
 min_entities = 1
@@ -97,23 +96,18 @@ cluster_name = "prod-eu-1"
 [[enrichment]]
 name = "network-assets"
 format = "json_v1"
-key_kinds = ["ip", "fqdn", "host"]
 ttl_seconds = 3600
 output_path = "/var/lib/cadastrum/enrichment/network-assets.json"
-fields = ["name", "class", "owner_group", "org_path", "attr.environment", "attr.network_view"]
 
 [[enrichment]]
 name = "vector-hosts-csv"
 format = "csv"
-key_kinds = ["ip", "fqdn"]
 ttl_seconds = 3600
-fields = ["name", "class", "owner_group", "attr.os", "attr.location"]
+columns = ["ip", "fqdn", "name", "class", "owner_group", "os", "location"]
 
 [[target_views]]
 name = "linux-exporters"
 classes = ["host"]
 address_kind = "fqdn"
-port = 9100
-include_attrs = ["os", "environment", "location"]
 [target_views.where_attrs]
 os = "Linux"
