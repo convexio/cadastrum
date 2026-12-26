@@ -138,6 +138,18 @@ Plan for the following:
 - **Poolers:** Connect to PostgreSQL directly or through a pooler in session
   mode. Transaction-mode pooling does not preserve session-level locks, so
   leadership becomes unreliable and scheduled imports can stop.
+- **Takeover time:** A leader that stops, or crashes while its node stays up,
+  releases the lock at once, and a standby takes over within one
+  `sync_poll_seconds` tick. When the leader's node or network path vanishes
+  without closing the connection, PostgreSQL on Linux drops the lock session
+  after about 90 seconds. Cadastrum sets TCP keepalive on that session (60
+  seconds idle, then three probes 10 seconds apart) and a matching 90 second
+  `tcp_user_timeout`. Takeover then takes at most about 90 seconds plus one
+  tick, instead of the roughly two hours of Linux keepalive defaults.
+- **Stalled lock connection:** A replica waits for each election check for
+  half a tick, at most 10 seconds. A leader that gets no answer in that time
+  drops its lock connection, reports `cadastrum_scheduler_leader` as `0`, and
+  tries again on the next tick.
 - **Failover:** Per-source schedules live in memory. A new leader syncs every
   enabled pull source on its first cycle, then follows `schedule_seconds`.
 - **In-flight cycles:** If a leader loses the lock while a cycle is running,

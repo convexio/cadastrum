@@ -5,9 +5,12 @@
 # a PostgreSQL session-level advisory lock elects one leader that runs the
 # scheduled pull-source imports. A standby takes over on its next
 # sync_poll_seconds tick when the leader stops or loses its database
-# connection. Each replica opens one PostgreSQL connection for the election in
-# addition to database.max_connections. Connect directly or through a
-# session-mode pooler, because transaction-mode pooling drops session locks.
+# connection. After a hard node or network loss, PostgreSQL drops the leader's
+# lock session after about 90 seconds (TCP keepalive set on that session), so
+# takeover takes at most about 90 seconds plus one tick. Each replica opens
+# one PostgreSQL connection for the election in addition to
+# database.max_connections. Connect directly or through a session-mode pooler,
+# because transaction-mode pooling drops session locks.
 replicaCount: 1
 
 image:

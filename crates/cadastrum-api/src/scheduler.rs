@@ -157,31 +157,60 @@ pub async fn run_sync_once(state: &AppState, only_source: Option<&str>) -> Resul
     run_sync_batch(state, targets).await
 }
 
+/// Longest wait for one election round trip, whatever the tick interval.
+const ELECTION_TIMEOUT_MAX: Duration = Duration::from_secs(10);
+
+/// Time allowed for one election round trip: half a tick, at most [`ELECTION_TIMEOUT_MAX`].
+///
+/// A healthy round trip takes milliseconds, so only a stalled lock session hits this bound.
+fn election_timeout(period: Duration) -> Duration {
+    (period / 2).min(ELECTION_TIMEOUT_MAX)
+}
+
+/// Checks or claims leadership within `timeout` and reports a change of role.
+///
+/// A lock session that does not answer in time may be half-open, so it is
+/// dropped rather than awaited: the replica stands by, closing the socket
+/// releases the advisory lock, and the next tick starts over with a fresh
+/// session. `cadastrum_scheduler_leader` and one log line per transition
+/// report which role the replica has.
+async fn elect(election: &mut LeaderElection, timeout: Duration, metrics: &Metrics) -> bool {
+    let lock_key = election.key();
+    let was_leader = election.is_leader();
+    let is_leader = match tokio::time::timeout(timeout, election.tick()).await {
+        Ok(is_leader) => is_leader,
+        Err(_) => {
+            election.abandon();
+            let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+            tracing::warn!(lock_key, timeout_ms, "scheduler leader election timed out; dropped the lock session and standing by until the next tick");
+            false
+        }
+    };
+    if is_leader != was_leader {
+        metrics.scheduler_leader.set(i64::from(is_leader));
+        if is_leader {
+            tracing::info!(lock_key, leader = true, "scheduler leadership acquired; this replica runs scheduled imports");
+        } else {
+            tracing::warn!(lock_key, leader = false, "scheduler leadership lost; this replica stands by");
+        }
+    }
+    is_leader
+}
+
 /// Runs `cycle` on every tick for as long as this replica holds scheduler leadership.
 ///
 /// Standbys only probe the advisory lock, so leadership gates this task alone
-/// and never the HTTP service path. `cadastrum_scheduler_leader` and one log
-/// line per transition report which role the replica has.
-pub(crate) async fn run_leader_gated<F, Fut>(mut election: LeaderElection, period: Duration, metrics: Arc<Metrics>, mut cycle: F)
+/// and never the HTTP service path. Each election round trip is bounded by
+/// `election_timeout`, see [`elect`].
+pub(crate) async fn run_leader_gated<F, Fut>(mut election: LeaderElection, period: Duration, election_timeout: Duration, metrics: Arc<Metrics>, mut cycle: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = ()>,
 {
-    let lock_key = election.key();
     let mut ticker = tokio::time::interval(period);
     loop {
         ticker.tick().await;
-        let was_leader = election.is_leader();
-        let is_leader = election.tick().await;
-        if is_leader != was_leader {
-            metrics.scheduler_leader.set(i64::from(is_leader));
-            if is_leader {
-                tracing::info!(lock_key, leader = true, "scheduler leadership acquired; this replica runs scheduled imports");
-            } else {
-                tracing::warn!(lock_key, leader = false, "scheduler leadership lost; this replica stands by");
-            }
-        }
-        if is_leader {
+        if elect(&mut election, election_timeout, &metrics).await {
             cycle().await;
         }
     }
@@ -200,7 +229,8 @@ pub fn spawn_scheduler(state: AppState) {
     let election = LeaderElection::for_scheduler(state.store.pool().clone());
     let metrics = Arc::clone(&state.metrics);
     let mut last_run: HashMap<String, Instant> = HashMap::new();
-    tokio::spawn(run_leader_gated(election, Duration::from_secs(poll_secs), metrics, move || {
+    let period = Duration::from_secs(poll_secs);
+    tokio::spawn(run_leader_gated(election, period, election_timeout(period), metrics, move || {
         let now = Instant::now();
         let due_sources: Vec<SourceConfig> = state
             .config
@@ -233,12 +263,15 @@ pub fn spawn_scheduler(state: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use cadastrum_core::{AuthConfig, CadastrumConfig, DatabaseConfig, SecretRef};
     use cadastrum_store::{Store, TestDb};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+    use tokio::net::{TcpListener, TcpStream};
     use tokio::task::JoinHandle;
     use tower::ServiceExt;
 
@@ -280,7 +313,7 @@ mod tests {
         let cycles = Arc::new(AtomicUsize::new(0));
         let metrics = Arc::new(Metrics::new());
         let (counter, probe) = (Arc::clone(&cycles), Arc::clone(probe));
-        let task = tokio::spawn(run_leader_gated(LeaderElection::for_scheduler(store.pool().clone()), TICK, Arc::clone(&metrics), move || {
+        let task = tokio::spawn(run_leader_gated(LeaderElection::for_scheduler(store.pool().clone()), TICK, DEADLINE, Arc::clone(&metrics), move || {
             let (counter, probe) = (Arc::clone(&counter), Arc::clone(&probe));
             async move {
                 if probe.running.fetch_add(1, Ordering::SeqCst) > 0 {
@@ -328,6 +361,85 @@ mod tests {
         standby.task.abort();
     }
 
+    /// Copies bytes one way. While `stalled` is set it holds them back and keeps both sockets open.
+    async fn relay(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, stalled: Arc<AtomicBool>) {
+        let mut buf = [0u8; 8192];
+        while let Ok(n) = from.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            while stalled.load(Ordering::SeqCst) {
+                tokio::time::sleep(TICK / 4).await;
+            }
+            if to.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+        }
+    }
+
+    /// Starts a TCP relay in front of the test database and returns the database URL through it.
+    ///
+    /// Setting `stalled` makes every relayed connection behave like a half-open one:
+    /// nothing gets through and neither side sees the other close.
+    async fn stallable_relay_url(db_url: &str, stalled: &Arc<AtomicBool>) -> String {
+        let (credentials, rest) = db_url.rsplit_once('@').expect("test database URL with credentials");
+        let (upstream, database) = rest.split_once('/').expect("test database URL with a database name");
+        let upstream = if upstream.contains(':') { upstream.to_owned() } else { format!("{upstream}:5432") };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_addr = listener.local_addr().unwrap();
+        let stalled = Arc::clone(stalled);
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let (client_read, client_write) = client.into_split();
+                let (server_read, server_write) = TcpStream::connect(&upstream).await.unwrap().into_split();
+                tokio::spawn(relay(client_read, server_write, Arc::clone(&stalled)));
+                tokio::spawn(relay(server_read, client_write, Arc::clone(&stalled)));
+            }
+        });
+        format!("{credentials}@{relay_addr}/{database}")
+    }
+
+    #[tokio::test]
+    async fn stalled_lock_session_is_dropped_and_the_leader_stands_by() {
+        let db = TestDb::create().await;
+        let stalled = Arc::new(AtomicBool::new(false));
+        let relay_url = stallable_relay_url(db.url(), &stalled).await;
+        let metrics = Metrics::new();
+        let mut leader = LeaderElection::for_scheduler(Store::connect(&relay_url, 2).await.unwrap().pool().clone());
+        let mut standby = LeaderElection::for_scheduler(Store::connect(db.url(), 2).await.unwrap().pool().clone());
+        assert!(elect(&mut leader, DEADLINE, &metrics).await);
+        assert_eq!(metrics.scheduler_leader.get(), 1);
+
+        // The leader's lock connection goes half-open: its election check gets no answer.
+        stalled.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        assert!(!elect(&mut leader, TICK * 5, &metrics).await, "an unanswered election check must not confirm leadership");
+        assert!(started.elapsed() < DEADLINE, "the election check must give up at its timeout");
+        assert!(!leader.is_leader());
+        assert_eq!(metrics.scheduler_leader.get(), 0, "a leader that cannot confirm its lock must not report leadership");
+        assert!(!elect(&mut leader, TICK * 5, &metrics).await, "the next tick retries and stands by while PostgreSQL stays unreachable");
+
+        // PostgreSQL has not seen the close yet, so the lock is still held.
+        assert!(!standby.tick().await);
+
+        // Once the close reaches PostgreSQL the session ends and another replica takes over.
+        stalled.store(false, Ordering::SeqCst);
+        let started = Instant::now();
+        while !standby.tick().await {
+            assert!(started.elapsed() < DEADLINE, "the dropped lock session still holds the lock");
+            tokio::time::sleep(TICK / 4).await;
+        }
+        assert!(!elect(&mut leader, DEADLINE, &metrics).await, "the former leader reconnects as a standby");
+        assert_eq!(metrics.scheduler_leader.get(), 0);
+    }
+
+    #[test]
+    fn election_timeout_stays_well_below_the_tick_interval() {
+        assert_eq!(election_timeout(Duration::from_secs(5)), Duration::from_millis(2500));
+        assert_eq!(election_timeout(Duration::from_secs(30)), ELECTION_TIMEOUT_MAX);
+        assert_eq!(election_timeout(Duration::from_secs(3600)), ELECTION_TIMEOUT_MAX);
+    }
+
     #[tokio::test]
     async fn standby_replica_keeps_serving_read_endpoints() {
         let db = TestDb::create().await;
@@ -352,11 +464,11 @@ mod tests {
 
         let cycles = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&cycles);
-        let scheduler =
-            tokio::spawn(run_leader_gated(LeaderElection::for_scheduler(state.store.pool().clone()), TICK, Arc::clone(&state.metrics), move || {
-                counter.fetch_add(1, Ordering::SeqCst);
-                std::future::ready(())
-            }));
+        let election = LeaderElection::for_scheduler(state.store.pool().clone());
+        let scheduler = tokio::spawn(run_leader_gated(election, TICK, DEADLINE, Arc::clone(&state.metrics), move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(())
+        }));
         tokio::time::sleep(TICK * 8).await;
 
         let app = crate::router(state.clone());

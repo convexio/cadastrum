@@ -10,6 +10,10 @@
 //! transaction mode hands each statement to a different backend, so
 //! [`LeaderElection::tick`] confirms in `pg_locks` that its own backend still
 //! holds the lock rather than trusting an earlier answer.
+//!
+//! A leader whose node vanishes never closes its session. [`LOCK_SESSION_SETUP`]
+//! makes PostgreSQL drop that session, and with it the lock, after about 90
+//! seconds instead of the operating system's default of roughly two hours.
 
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
@@ -21,6 +25,22 @@ use crate::StoreError;
 /// Changing it changes the lock key, which would let replicas of two releases
 /// lead at the same time during a rolling upgrade. Keep it fixed.
 pub const SCHEDULER_LOCK_DOMAIN: &str = "cadastrum.scheduler.leader.v1";
+
+/// TCP settings PostgreSQL applies to its end of the lock session.
+///
+/// PostgreSQL releases the lock only when it sees the session end. After a
+/// hard node or network loss nothing closes the connection, and with Linux
+/// defaults the first keepalive probe goes out after two hours. These settings
+/// bound that wait to about 90 seconds on Linux:
+///
+/// - An idle session is probed after 60 seconds, then every 10 seconds, and
+///   dropped after three unanswered probes (60 s + 3 x 10 s).
+/// - `tcp_user_timeout` covers a reply the leader never acknowledged, which
+///   keepalive does not probe, with the same 90 seconds.
+///
+/// PostgreSQL ignores all four on Unix-domain sockets, where the peer cannot
+/// vanish without the kernel closing the socket.
+const LOCK_SESSION_SETUP: &str = "SET tcp_keepalives_idle = 60; SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 3; SET tcp_user_timeout = 90000";
 
 /// Derives a stable advisory-lock key from a domain string.
 ///
@@ -94,12 +114,29 @@ impl LeaderElection {
         // and never returns to the pool while holding the lock.
         let mut conn = match self.conn.take() {
             Some(conn) => conn,
-            None => self.pool.acquire().await?.detach(),
+            None => {
+                let mut conn = self.pool.acquire().await?.detach();
+                sqlx::raw_sql(LOCK_SESSION_SETUP).execute(&mut conn).await?;
+                conn
+            }
         };
         let acquired = sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1)").bind(key).fetch_one(&mut conn).await?;
         // Kept only after a successful round trip, so a broken session is dropped.
         self.conn = Some(conn);
         Ok(acquired)
+    }
+
+    /// Drops the dedicated session without waiting on it and stands by.
+    ///
+    /// Call this after cancelling a [`tick`](Self::tick) that did not answer
+    /// in time. The session may be half-open or in the middle of a query, so
+    /// it is not reused and gets no graceful close that could hang again.
+    /// Closing the socket ends the session and releases the lock. If
+    /// PostgreSQL cannot see the close, [`LOCK_SESSION_SETUP`] bounds how long
+    /// the lock stays held.
+    pub fn abandon(&mut self) {
+        self.leader = false;
+        self.conn = None;
     }
 
     /// Gives up leadership by closing the dedicated session.
@@ -175,6 +212,44 @@ mod tests {
         assert!(!a.is_leader());
         assert!(b.tick().await, "standby takes over after the leader resigns");
         assert!(!a.tick().await);
+    }
+
+    #[tokio::test]
+    async fn lock_session_bounds_dead_leader_detection() {
+        let db = crate::TestDb::create().await;
+        let mut leader = LeaderElection::for_scheduler(PgPool::connect(db.url()).await.unwrap());
+        assert!(leader.tick().await);
+
+        let (over_tcp, settings): (bool, String) = sqlx::query_as(
+            "SELECT inet_server_addr() IS NOT NULL, concat_ws('/', current_setting('tcp_keepalives_idle'), \
+             current_setting('tcp_keepalives_interval'), current_setting('tcp_keepalives_count'), current_setting('tcp_user_timeout'))",
+        )
+        .fetch_one(leader.conn.as_mut().unwrap())
+        .await
+        .unwrap();
+        // PostgreSQL reports zero for all four on Unix-domain sockets.
+        assert_eq!(settings, if over_tcp { "60/10/3/90000" } else { "0/0/0/0" });
+        assert!(leader.tick().await, "the lock session keeps the lock after setup");
+    }
+
+    #[tokio::test]
+    async fn abandoning_the_lock_session_releases_the_lock() {
+        let db = crate::TestDb::create().await;
+        let mut leader = LeaderElection::for_scheduler(PgPool::connect(db.url()).await.unwrap());
+        let mut standby = LeaderElection::for_scheduler(PgPool::connect(db.url()).await.unwrap());
+        assert!(leader.tick().await);
+        assert!(!standby.tick().await);
+
+        leader.abandon();
+        assert!(!leader.is_leader());
+
+        // PostgreSQL ends the session as soon as it reads the closed socket.
+        let start = std::time::Instant::now();
+        while !standby.tick().await {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20), "the abandoned session still holds the lock");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!leader.tick().await, "the former leader reconnects as a standby");
     }
 
     #[tokio::test]
