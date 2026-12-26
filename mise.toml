@@ -11,7 +11,7 @@ description = "Run full local CI parity checks"
 depends = ["check:docs", "lint", "test"]
 
 [tasks."check:docs"]
-description = "Validate documentation, public hygiene, whitespace, and docs site build/typecheck"
+description = "Run ops/ci-kit public hygiene checks, check whitespace, and typecheck and build the docs site"
 run = [
   "git diff --check",
   "bash scripts/check-public-hygiene.sh",
@@ -47,7 +47,7 @@ run = [
 ]
 
 [tasks.chart]
-description = "Validate Cadastrum Helm chart (helm lint, helm-unittest, kubeconform -strict)"
+description = "Validate the Cadastrum Helm chart with ops/ci-kit (strict lint, unit tests, kubeconform)"
 run = "bash scripts/chart-check"
 
 [tasks.e2e]
