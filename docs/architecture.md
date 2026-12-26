@@ -18,9 +18,9 @@ Cadastrum is a read-only multi-source operational entity and enrichment catalog 
 | `cadastrum-store` | PostgreSQL 18 schema & migrations (`cadastrum` + `catalog_v1`), zstd-compressed NDJSON import & snapshot archives, atomic delta activation, and on-demand `entity_change` pruning. Each replica polls every enabled pull source independently. A transaction-scoped PostgreSQL advisory lock serializes only import writes and merges. |
 | `cadastrum-sources` | Cyclic pull connector runtime (`sql` PG/MSSQL, `ldap`, `infoblox`, `aap`, `k8s`, `servicenow`, `ucmdb`, `netbox`, `foreman`, `strataplane`) with read-only transactions, egress host pinning, and pagination caps. |
 | `cadastrum-enrich` | Deterministic enrichment bundle compiler (CSV, role-aware JSON v1 with ambiguity suppression, SHA-256 checksum, TTL expiry, source-health gates), atomic filesystem writer, HTTP `If-None-Match` serving, and OCI tarball builder/publisher. |
-| `cadastrum-api` | `axum` HTTP/HTTPS server (`rustls` + `X25519MLKEM768` PQC TLS + live cert reload), OpenAPI 3.1 (`docs/openapi.yaml`), scoped bearer auth (`reader`/`ingester`/`admin`), embedded Svelte 5 read-only UI, Prometheus `/metrics`, and read-only `/mcp`. |
+| `cadastrum-api` | `axum` HTTP/HTTPS server (`rustls` + `X25519MLKEM768` PQC TLS + live cert reload), OpenAPI 3.1 (`docs/openapi.yaml`), scoped bearer auth (`reader`/`ingester`/`admin`), embedded Svelte 5 read-only UI, Prometheus `/metrics`, read-only `/mcp`, and the background scheduler for pull syncs and opt-in `[retention]` pruning. |
 | `cadastrum-web` | Embeds the built Svelte 5 explorer assets and serves them through an `axum` router with a single-page app fallback. |
-| `cadastrum` | Single CLI + server binary (`serve`, `migrate`, `sync`, `push`, `check-config`, `explain`, `export-enrichment`, `commands`, `completions`). |
+| `cadastrum` | Single CLI + server binary (`serve`, `migrate`, `sync`, `prune`, `push`, `check-config`, `explain`, `export-enrichment`, `commands`, `completions`). |
 
 ## 3. Data Flow & Reconciliation
 

@@ -31,9 +31,15 @@ precedence = ["cmdb_sql", "infoblox", "ldap_computers", "k8s_prod", "aap_prod", 
 min_entities = 1
 max_change_pct = 0.35
 
+# Retention pruning deletes expired history in small batches. It never touches
+# the active snapshot or the keep_snapshots most recent snapshots (at least 2).
+# Durations take a whole number and a unit: s, m, h, d or w.
 [retention]
-change_log_days = 90
-snapshots_to_keep = 30
+enabled = true              # prune on a schedule inside `cadastrum serve` (default: false)
+keep_snapshots = 30         # recent snapshots that keep their archive for diffs
+snapshot_max_age = "90d"    # delete older inactive snapshots outside keep_snapshots
+change_log_max_age = "90d"  # delete older entity_change rows
+prune_interval = "1h"       # pause between scheduled runs
 
 [[sources]]
 name = "cmdb_sql"

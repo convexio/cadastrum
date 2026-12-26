@@ -112,12 +112,27 @@ is zero or unavailable.
 
 ## `[retention]`
 
-These limits apply when an administrator calls `POST /api/v1/admin/prune`.
+Retention pruning removes expired snapshot history and `entity_change` rows.
+Scheduled pruning is opt-in. `cadastrum prune` and
+`POST /api/v1/admin/prune` apply the same limits on demand, whether or not
+`enabled` is set.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `change_log_days` | u32 | `90` | Delete entity changes older than this many days. |
-| `snapshots_to_keep` | u32 | `30` | Keep this many recent active and superseded snapshots. Pruning expires only superseded snapshots and clears their content. |
+| `enabled` | bool | `false` | Prune inside `cadastrum serve`: once at startup, then every `prune_interval`. |
+| `keep_snapshots` | u32 | `30` | Most recent snapshots that are never deleted and keep their archive for snapshot diffs. Must be at least `1`. Values below `2` behave as `2`. |
+| `snapshot_max_age` | duration | `"90d"` | Delete inactive snapshots activated longer ago than this, once they fall outside `keep_snapshots`. From `1h` to `3650d`. |
+| `change_log_max_age` | duration | `"90d"` | Delete `entity_change` rows older than this. From `1h` to `3650d`. |
+| `prune_interval` | duration | `"1h"` | Pause between scheduled runs. From `1m` to `30d`. |
+
+Write a duration as a whole number and one unit: `s`, `m`, `h`, `d` or `w`,
+for example `"36h"` or `"2w"`. Cadastrum rejects unknown keys in this
+section, including the retired `change_log_days` and `snapshots_to_keep`.
+
+Outside the `keep_snapshots` window, superseded, expired and rejected
+snapshots older than `snapshot_max_age` are deleted. Younger superseded ones
+keep their row but release their stored archive: they become `expired` and
+can no longer be compared.
 
 ## `[[sources]]`
 

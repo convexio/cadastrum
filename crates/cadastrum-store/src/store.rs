@@ -611,28 +611,6 @@ impl Store {
         Ok(MergeOutcome::Activated { snapshot_id, number, entity_count })
     }
 
-    /// Prunes `entity_change` rows older than `ttl_days` and expires old snapshot blobs.
-    pub async fn prune_history(&self, change_ttl_days: u32, keep_snapshots: u32) -> Result<u64, StoreError> {
-        let deleted = sqlx::query("DELETE FROM cadastrum.entity_change WHERE changed_at < now() - make_interval(days => $1)")
-            .bind(change_ttl_days as i32)
-            .execute(&self.pool)
-            .await?
-            .rows_affected();
-
-        sqlx::query(
-            "UPDATE cadastrum.catalog_snapshot SET state = 'expired', content = NULL \
-             WHERE state = 'superseded' AND id NOT IN ( \
-               SELECT id FROM cadastrum.catalog_snapshot WHERE state IN ('active', 'superseded') \
-               ORDER BY number DESC NULLS LAST LIMIT $1 \
-             )",
-        )
-        .bind(keep_snapshots as i64)
-        .execute(&self.pool)
-        .await?;
-
-        Ok(deleted)
-    }
-
     /// Lists recent numbered catalog snapshots (active and superseded) newest-first.
     pub async fn list_snapshots(&self, limit: i64) -> Result<Vec<SnapshotSummary>, StoreError> {
         let rows = sqlx::query(

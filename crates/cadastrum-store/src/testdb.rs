@@ -132,6 +132,14 @@ impl TestDb {
         &self.url
     }
 
+    /// Runs one SQL statement, for seeding rows that tests in other crates cannot create through [`crate::Store`].
+    pub async fn execute(&self, sql: &'static str) -> u64 {
+        let mut conn = PgConnection::connect(&self.url).await.expect("connect db");
+        let done = conn.execute(sql).await.expect("execute test SQL");
+        conn.close().await.ok();
+        done.rows_affected()
+    }
+
     /// Creates a non-superuser login role granted the specified group roles (e.g. `cadastrum_reader`).
     pub async fn create_login(&self, suffix: &str, roles: &[&str]) -> String {
         let role_name = format!("{}_{}", self.name, suffix);
