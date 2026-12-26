@@ -115,11 +115,55 @@ With the example's `allow_anonymous_read = false`, REST catalog reads and
 `POST /mcp` require a reader or admin bearer token. Turning on anonymous
 reads also permits tokenless requests to MCP whenever it is enabled.
 
-Use one replica for sync-heavy deployments until Cadastrum supports leader
-election. Each replica runs its own scheduler and polls every enabled pull
-source. A transaction-scoped PostgreSQL advisory lock serializes only import
-writes and merges. Matching content hashes let Cadastrum skip storing and
-merging unchanged imports, but each replica still fetches them.
+## Run multiple replicas
+
+Set `replicaCount` to two or more for high availability. Every replica serves
+the REST API, the Explorer, enrichment downloads, `/mcp`, `/metrics`, and both
+probes. Only one replica at a time, the leader, runs scheduled imports.
+
+Replicas elect the leader with a PostgreSQL session-level advisory lock, so
+there is no extra coordination service to operate:
+
+- The leader holds the lock on a dedicated database connection for as long as
+  that connection lives.
+- Each standby tries the lock on every `sync_poll_seconds` tick and never
+  waits for it.
+- When the leader stops or loses that connection, PostgreSQL releases the
+  lock. A standby takes over on its next tick without any manual step.
+
+Plan for the following:
+
+- **Connections:** Each replica opens one PostgreSQL connection for the
+  election in addition to `database.max_connections`.
+- **Poolers:** Connect to PostgreSQL directly or through a pooler in session
+  mode. Transaction-mode pooling does not preserve session-level locks, so
+  leadership becomes unreliable and scheduled imports can stop.
+- **Takeover time:** A leader that stops, or crashes while its node stays up,
+  releases the lock at once, and a standby takes over within one
+  `sync_poll_seconds` tick. When the leader's node or network path vanishes
+  without closing the connection, PostgreSQL on Linux drops the lock session
+  after about 90 seconds. Cadastrum sets TCP keepalive on that session (60
+  seconds idle, then three probes 10 seconds apart) and a matching 90 second
+  `tcp_user_timeout`. Takeover then takes at most about 90 seconds plus one
+  tick, instead of the roughly two hours of Linux keepalive defaults.
+- **Stalled lock connection:** A replica waits for each election check for
+  half a tick, at most 10 seconds. A leader that gets no answer in that time
+  drops its lock connection, reports `cadastrum_scheduler_leader` as `0`, and
+  tries again on the next tick.
+- **Failover:** Per-source schedules live in memory. A new leader syncs every
+  enabled pull source on its first cycle, then follows `schedule_seconds`.
+- **In-flight cycles:** If a leader loses the lock while a cycle is running,
+  that cycle still finishes and may overlap the new leader's first cycle. A
+  transaction-scoped advisory lock serializes import writes and merges, and
+  matching content hashes skip unchanged imports, so the catalog stays
+  consistent.
+- **On-demand syncs:** `cadastrum sync` and `POST /api/v1/admin/sync` run
+  where you invoke them, whether or not that replica leads.
+
+The gauge `cadastrum_scheduler_leader` is `1` on the leader and `0` on
+standbys, so `sum(cadastrum_scheduler_leader)` should equal `1`. Each replica
+also logs when it acquires or loses leadership. Without an enabled pull source
+the scheduler does not start and the gauge stays `0` on every replica.
 
 ## Install or upgrade
 
@@ -183,7 +227,7 @@ PostgreSQL connectivity.
 ### Prometheus metrics and alerts
 
 Set `serviceMonitor.enabled: true` to configure scraping of `GET /metrics`.
-Cadastrum registers ten metric families. Counter samples use the `_total`
+Cadastrum registers eleven metric families. Counter samples use the `_total`
 suffix, for example `cadastrum_source_sync_total`.
 
 **Counters** — `cadastrum_imports`, `cadastrum_source_sync`,
@@ -193,7 +237,8 @@ suffix, for example `cadastrum_source_sync_total`.
 **Histogram** — `cadastrum_source_sync_duration_seconds`
 
 **Gauges** — `cadastrum_active_snapshot_number`, `cadastrum_active_entities`,
-`cadastrum_active_drifts`, and `cadastrum_active_quality_issues`
+`cadastrum_active_drifts`, `cadastrum_active_quality_issues`, and
+`cadastrum_scheduler_leader`
 
 Set `prometheusRule.enabled: true` to install the chart's three alerts,
 `CadastrumSnapshotRejected`, `CadastrumSourceSyncErrors`, and

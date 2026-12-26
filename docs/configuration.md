@@ -34,7 +34,7 @@ reader_tokens = ["file:///run/secrets/reader-token"]
 | `tls` | table | unset | Configure HTTPS with the table below. Omit for HTTP. |
 | `enable_ui` | boolean | `true` | Serve the embedded explorer. |
 | `enable_mcp` | boolean | `true` | Serve the read-only `/mcp` endpoint. |
-| `sync_poll_seconds` | u64 | `30` | Seconds between checks for due pull sources. The scheduler uses at least 5 seconds. |
+| `sync_poll_seconds` | u64 | `30` | Seconds between checks for due pull sources. The scheduler uses at least 5 seconds. With several replicas, each one also checks or claims scheduler leadership on this interval. |
 
 ### `[server.tls]`
 

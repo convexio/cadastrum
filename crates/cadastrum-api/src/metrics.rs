@@ -39,6 +39,8 @@ pub struct Metrics {
     pub retention_pruned_total: Family<RetentionKindLabels, Counter>,
     pub retention_last_run_timestamp_seconds: Family<RetentionStatusLabels, Gauge>,
     pub tls_reloads_total: Counter,
+    /// `1` while this replica holds the scheduled-import leader lock, `0` while it stands by.
+    pub scheduler_leader: Gauge,
 }
 
 impl Default for Metrics {
@@ -63,6 +65,7 @@ impl Metrics {
         let retention_pruned_total = Family::<RetentionKindLabels, Counter>::default();
         let retention_last_run_timestamp_seconds = Family::<RetentionStatusLabels, Gauge>::default();
         let tls_reloads_total = Counter::default();
+        let scheduler_leader = Gauge::default();
 
         registry.register("cadastrum_imports", "Total source imports by outcome", imports_total.clone());
         registry.register("cadastrum_source_sync", "Total scheduled or on-demand pull source syncs by outcome", source_sync_total.clone());
@@ -84,6 +87,11 @@ impl Metrics {
             retention_last_run_timestamp_seconds.clone(),
         );
         registry.register("cadastrum_tls_reloads", "Total live TLS certificate reloads", tls_reloads_total.clone());
+        registry.register(
+            "cadastrum_scheduler_leader",
+            "Whether this replica holds the scheduled-import leader lock (1 leader, 0 standby)",
+            scheduler_leader.clone(),
+        );
 
         Self {
             registry,
@@ -99,6 +107,7 @@ impl Metrics {
             retention_pruned_total,
             retention_last_run_timestamp_seconds,
             tls_reloads_total,
+            scheduler_leader,
         }
     }
 
