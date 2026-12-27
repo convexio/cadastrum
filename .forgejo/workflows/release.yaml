@@ -38,11 +38,18 @@ jobs:
     name: Promote verified docs OCI image to release tag
     needs: [check-token]
     if: needs.check-token.outputs.ready == 'true'
-    uses: ops/ci-kit/.forgejo/workflows/promote-release.yaml@v1
-    secrets: inherit
-    with:
-      images: convexio/cadastrum-docs
-      registry_username: cadastrum-packages
-      project_label: cadastrum
-      version: ${{ inputs.version }}
-      include_paths: applications/cadastrum/deploy/release.yaml
+    runs-on: ci-kata
+    container:
+      image: afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/release-tools:1.5.4@sha256:66e47aef87cf55b4265baa9877b1fad3e22a7a48188427a24b808bc150214e94
+    steps:
+      - name: Promote verified docs OCI image to release tag
+        uses: https://pkg.hf40.de/ops/ci-kit/actions/promote-release@v1
+        with:
+          token: ${{ github.token }}
+          package_token: ${{ secrets.PACKAGE_TOKEN }}
+          renovate_trigger_token: ${{ secrets.RENOVATE_TRIGGER_TOKEN }}
+          images: convexio/cadastrum-docs
+          registry_username: cadastrum-packages
+          project_label: cadastrum
+          version: ${{ inputs.version }}
+          include_paths: applications/cadastrum/deploy/release.yaml
