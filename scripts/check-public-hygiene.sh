@@ -15,6 +15,10 @@ paths=(crates/ docs/ charts/ examples/ tests/ web/src/ site/guides/ site/src/ si
 summary=$("$repo_root/scripts/run-ci-kit" bash check-public-hygiene.sh \
   --root "$repo_root" --license '^[[:space:]]*Apache License[[:space:]]*$' \
   --extra-pattern "$extra_pattern" -- "${paths[@]}")
+if [[ -z $summary ]]; then
+  echo "error: ci-kit public hygiene returned an empty summary" >&2
+  exit 1
+fi
 
 # The mirror denylist also applies to untracked files, binary files and lines
 # that ci-kit would otherwise exempt with a public-hygiene allow comment.

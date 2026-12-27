@@ -40,8 +40,9 @@ run = [
 ]
 
 [tasks.test]
-description = "Run workspace unit, PostgreSQL 18 integration, and web tests"
+description = "Run ci-kit download, workspace unit, PostgreSQL 18 integration, and web tests"
 run = [
+  "bash scripts/test-run-ci-kit.sh",
   "cargo nextest run --workspace --locked",
   "npm --prefix web test",
 ]
