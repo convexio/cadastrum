@@ -30,7 +30,7 @@ jobs:
       charts_changed: ${{ steps.scope.outputs.charts_changed }}
     steps:
       - name: Checkout repository
-        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/git-checkout@v1
+        uses: https://pkg.hf40.de/ops/ci-kit/actions/git-checkout@v1
         with:
           token: ${{ github.token }}
           fetch_depth: "50"
@@ -40,7 +40,7 @@ jobs:
 
       - name: Plan verified-tree reuse
         id: verified_tree
-        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/verified-tree-plan@v1
+        uses: https://pkg.hf40.de/ops/ci-kit/actions/verified-tree-plan@v1
         with:
           token: ${{ github.token }}
           ci_cache_url: ${{ env.CI_CACHE_URL }}
@@ -60,21 +60,41 @@ jobs:
     name: Secrets
     needs: [plan]
     if: needs.plan.outputs.skip_check != 'true'
-    uses: ops/ci-kit/.forgejo/workflows/secrets.yaml@v1
+    runs-on: ci-kata
+    container:
+      image: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+    steps:
+      - name: Run secrets scan
+        uses: https://pkg.hf40.de/ops/ci-kit/actions/secrets-scan@v1
+        with:
+          token: ${{ github.token }}
 
   repo-check:
     name: Repo Check
     needs: [plan]
     if: needs.plan.outputs.skip_check != 'true'
-    uses: ops/ci-kit/.forgejo/workflows/repo-check.yaml@v1
+    runs-on: ci-kata
+    container:
+      image: afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/release-tools:1.5.4@sha256:66e47aef87cf55b4265baa9877b1fad3e22a7a48188427a24b808bc150214e94
+    steps:
+      - name: Run repo checks
+        uses: https://pkg.hf40.de/ops/ci-kit/actions/repo-check@v1
+        with:
+          token: ${{ github.token }}
 
   openapi:
     name: OpenAPI Lint
     needs: [plan]
     if: needs.plan.outputs.skip_check != 'true'
-    uses: ops/ci-kit/.forgejo/workflows/openapi-check.yaml@v1
-    with:
-      specs: docs/openapi.yaml
+    runs-on: ci-kata
+    container:
+      image: docker.io/library/node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
+    steps:
+      - name: Lint OpenAPI specs
+        uses: https://pkg.hf40.de/ops/ci-kit/actions/openapi-check@v1
+        with:
+          token: ${{ github.token }}
+          specs: docs/openapi.yaml
 
   rust-check:
     name: Rust Check (Linux + PostgreSQL 18)
@@ -106,13 +126,13 @@ jobs:
       CADASTRUM_TEST_DATABASE_URL: postgres://postgres:cadastrum-test-password@postgres:5432/postgres
     steps:
       - name: Checkout repository
-        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/git-checkout@v1
+        uses: https://pkg.hf40.de/ops/ci-kit/actions/git-checkout@v1
         with:
           token: ${{ github.token }}
 
       - name: Restore Cargo registry cache
         id: cargo_cache
-        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/cargo-cache@v1
+        uses: https://pkg.hf40.de/ops/ci-kit/actions/cargo-cache@v1
         with:
           mode: restore
           ci_cache_url: ${{ env.CI_CACHE_URL }}
@@ -133,7 +153,7 @@ jobs:
           sccache --show-stats || true
 
       - name: Save Cargo registry cache
-        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/cargo-cache@v1
+        uses: https://pkg.hf40.de/ops/ci-kit/actions/cargo-cache@v1
         with:
           mode: save
           ci_cache_url: ${{ env.CI_CACHE_URL }}
@@ -191,11 +211,17 @@ jobs:
     name: Helm Check
     needs: [plan]
     if: needs.plan.outputs.skip_check != 'true' && needs.plan.outputs.charts_changed == 'true'
-    uses: ops/ci-kit/.forgejo/workflows/helm-check.yaml@v1
-    with:
-      charts_dir: charts
-      release_name: cadastrum
-      strict: true
+    runs-on: ci-kata
+    container:
+      image: afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/release-tools:1.5.4@sha256:66e47aef87cf55b4265baa9877b1fad3e22a7a48188427a24b808bc150214e94
+    steps:
+      - name: Validate Helm charts
+        uses: https://pkg.hf40.de/ops/ci-kit/actions/helm-check@v1
+        with:
+          token: ${{ github.token }}
+          charts_dir: charts
+          release_name: cadastrum
+          strict: "true"
 
   docs-check:
     name: Docs Site Check (Docusaurus)
@@ -353,7 +379,7 @@ jobs:
     runs-on: ci-kata
     steps:
       - name: Record verified tree hint
-        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/verified-tree-record@v1
+        uses: https://pkg.hf40.de/ops/ci-kit/actions/verified-tree-record@v1
         with:
           tree_sha: ${{ needs.plan.outputs.tree_sha }}
           ci_cache_url: ${{ env.CI_CACHE_URL }}
@@ -378,13 +404,13 @@ jobs:
       SCCACHE_WEBDAV_DISABLE_CREATE_DIR: "true"
     steps:
       - name: Checkout repository
-        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/git-checkout@v1
+        uses: https://pkg.hf40.de/ops/ci-kit/actions/git-checkout@v1
         with:
           token: ${{ github.token }}
 
       - name: Restore Cargo registry cache
         id: cargo_cache
-        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/cargo-cache@v1
+        uses: https://pkg.hf40.de/ops/ci-kit/actions/cargo-cache@v1
         with:
           mode: restore
           ci_cache_url: ${{ env.CI_CACHE_URL }}

@@ -18,7 +18,7 @@ jobs:
     runs-on: ci-kata
     steps:
       - name: Checkout repository
-        uses: https://afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/ci-kit/actions/git-checkout@v1
+        uses: https://pkg.hf40.de/ops/ci-kit/actions/git-checkout@v1
         with:
           token: ${{ github.token }}
           fetch_depth: "1"
