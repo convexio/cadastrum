@@ -25,7 +25,7 @@ The compose stack exposes:
 
 | Service | Local URL | Purpose |
 | --- | --- | --- |
-| Cadastrum API & Explorer | `http://127.0.0.1:18080` | REST API, `/mcp`, `/metrics`, and embedded read-only UI |
+| Cadastrum API & Explorer | `http://127.0.0.1:18080` | REST API, `/mcp`, `/metrics`, and Explorer |
 | Grafana | `http://127.0.0.1:13000` | Pre-provisioned `catalog_v1` PostgreSQL datasource and dashboards |
 | Vector HTTP ingest | `http://127.0.0.1:18686` | Live CSV enrichment pipeline reading `/var/lib/cadastrum/enrichment/vector-hosts.csv` |
 | PostgreSQL 18 | `127.0.0.1:15432` | Backing store (`cadastrum` internal schema + `catalog_v1` read-only views) |

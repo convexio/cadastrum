@@ -85,7 +85,7 @@ Use these endpoints to load inventory into Excubio and investigate impact.
 Use [`GET /api/v1/entities/{id}/subgraph`](/api/get-entity-subgraph) to
 follow dependencies and dependents from a canonical entity ID. Set the
 `depth` query parameter to the number of hops to follow in each direction.
-It defaults to `2` and the server clamps it to `1..=4`. The alias
+It defaults to `2` and the server clamps it to the range 1 to 4. The alias
 `max_depth` applies only when `depth` is absent.
 
 The response includes up to 120 nodes, including the root, and the directed

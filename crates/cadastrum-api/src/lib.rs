@@ -208,7 +208,7 @@ pub async fn get_active_snapshot(State(state): State<AppState>, headers: HeaderM
     path = "/api/v1/snapshots",
     tag = "Snapshots",
     params(("limit" = Option<i64>, Query, description = "Max snapshots to return")),
-    responses((status = 200, description = "Recent snapshot history", body = Vec<SnapshotSummaryDto>), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 500, description = "Internal store error", body = ProblemDetails))
+    responses((status = 200, description = "Recent snapshot history", body = Vec<SnapshotSummaryDto>), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 500, description = "Server error", body = ProblemDetails))
 )]
 pub async fn list_snapshots(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
@@ -247,7 +247,7 @@ pub struct SnapshotDiffQuery {
         ("from" = i64, Query, description = "Base snapshot sequence number"),
         ("to" = i64, Query, description = "Target snapshot sequence number"),
     ),
-    responses((status = 200, description = "Entity, drift, and quality diff between snapshots", body = SnapshotDiffDto), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 404, description = "Snapshot not found or expired", body = ProblemDetails), (status = 500, description = "Internal store error", body = ProblemDetails))
+    responses((status = 200, description = "Entity, drift, and quality diff between snapshots", body = SnapshotDiffDto), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 404, description = "Snapshot not found or expired", body = ProblemDetails), (status = 500, description = "Server error", body = ProblemDetails))
 )]
 pub async fn diff_snapshots(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<SnapshotDiffQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
@@ -505,7 +505,7 @@ pub struct EntitiesQuery {
         ("limit" = Option<i64>, Query, description = "Page limit"),
         ("offset" = Option<i64>, Query, description = "Page offset"),
     ),
-    responses((status = 200, description = "Paginated catalog entities", body = EntityListResponse), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 500, description = "Internal store error", body = ProblemDetails))
+    responses((status = 200, description = "Paginated catalog entities", body = EntityListResponse), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 500, description = "Server error", body = ProblemDetails))
 )]
 pub async fn list_entities(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<EntitiesQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
@@ -633,7 +633,7 @@ pub async fn get_entity(State(state): State<AppState>, headers: HeaderMap, AxumP
 }
 
 /// Compute downstream blast radius for an entity.
-#[utoipa::path(get, path = "/api/v1/entities/{id}/blast-radius", tag = "Topology", params(("id" = String, Path, description = "Canonical entity ID"), ("max_depth" = Option<usize>, Query, description = "Traversal depth (1..=10, default 4)")), responses((status = 200, description = "Computed downstream blast radius", body = BlastRadiusDto), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 404, description = "No active snapshot", body = ProblemDetails)))]
+#[utoipa::path(get, path = "/api/v1/entities/{id}/blast-radius", tag = "Topology", params(("id" = String, Path, description = "Canonical entity ID"), ("max_depth" = Option<usize>, Query, description = "Traversal depth (1 to 10, default 4)")), responses((status = 200, description = "Computed downstream blast radius", body = BlastRadiusDto), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 404, description = "No active snapshot", body = ProblemDetails)))]
 pub async fn get_entity_blast_radius(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -667,7 +667,7 @@ pub async fn get_entity_blast_radius(
     tag = "Topology",
     params(
         ("id" = String, Path, description = "Canonical entity ID"),
-        ("depth" = Option<usize>, Query, description = "Hop depth (1..=4, default 2)"),
+        ("depth" = Option<usize>, Query, description = "Hop depth (1 to 4, default 2)"),
         ("max_depth" = Option<usize>, Query, description = "Alias for `depth`; ignored when `depth` is set"),
     ),
     responses(
@@ -774,7 +774,7 @@ pub struct PageQuery {
     path = "/api/v1/services",
     tag = "Catalog",
     params(("limit" = Option<i64>, Query, description = "Page limit"), ("offset" = Option<i64>, Query, description = "Page offset")),
-    responses((status = 200, description = "Catalog business services", body = Vec<ServiceDto>), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 500, description = "Internal store error", body = ProblemDetails))
+    responses((status = 200, description = "Catalog business services", body = Vec<ServiceDto>), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 500, description = "Server error", body = ProblemDetails))
 )]
 pub async fn list_services(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
@@ -833,7 +833,7 @@ pub async fn get_targets(State(state): State<AppState>, headers: HeaderMap, Axum
     }
 }
 
-/// Download a compiled Vector enrichment bundle.
+/// Download a compiled enrichment bundle in its configured format (CSV or JSON v1).
 #[utoipa::path(
     get,
     path = "/api/v1/enrichment/{name}",
@@ -883,7 +883,7 @@ pub async fn get_enrichment_bundle(State(state): State<AppState>, headers: Heade
     path = "/api/v1/drifts",
     tag = "Governance",
     params(("limit" = Option<i64>, Query, description = "Max rows")),
-    responses((status = 200, description = "Desired vs actual configuration drifts", body = Vec<DriftDto>), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 500, description = "Internal store error", body = ProblemDetails))
+    responses((status = 200, description = "Desired vs actual configuration drifts", body = Vec<DriftDto>), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 500, description = "Server error", body = ProblemDetails))
 )]
 pub async fn list_drifts(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
@@ -913,7 +913,7 @@ pub async fn list_drifts(State(state): State<AppState>, headers: HeaderMap, Quer
     path = "/api/v1/quality",
     tag = "Governance",
     params(("limit" = Option<i64>, Query, description = "Max rows")),
-    responses((status = 200, description = "Catalog data quality issues", body = Vec<QualityIssueDto>), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 500, description = "Internal store error", body = ProblemDetails))
+    responses((status = 200, description = "Catalog data quality issues", body = Vec<QualityIssueDto>), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 500, description = "Server error", body = ProblemDetails))
 )]
 pub async fn list_quality(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
@@ -936,7 +936,7 @@ pub async fn list_quality(State(state): State<AppState>, headers: HeaderMap, Que
     path = "/api/v1/changes",
     tag = "Governance",
     params(("limit" = Option<i64>, Query, description = "Max rows")),
-    responses((status = 200, description = "Recent entity change log", body = Vec<ChangeDto>), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 500, description = "Internal store error", body = ProblemDetails))
+    responses((status = 200, description = "Recent entity change log", body = Vec<ChangeDto>), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 500, description = "Server error", body = ProblemDetails))
 )]
 pub async fn list_changes(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
@@ -968,7 +968,7 @@ pub async fn list_changes(State(state): State<AppState>, headers: HeaderMap, Que
     path = "/api/v1/imports",
     tag = "Governance",
     params(("limit" = Option<i64>, Query, description = "Max rows")),
-    responses((status = 200, description = "Recent source import runs", body = Vec<ImportSummaryDto>), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 500, description = "Internal store error", body = ProblemDetails))
+    responses((status = 200, description = "Recent source import runs", body = Vec<ImportSummaryDto>), (status = 401, description = "Unauthorized", body = ProblemDetails), (status = 500, description = "Server error", body = ProblemDetails))
 )]
 pub async fn list_imports(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Read) {
@@ -1065,7 +1065,7 @@ pub async fn admin_sync(State(state): State<AppState>, headers: HeaderMap, Query
 }
 
 /// Prune expired snapshots and change-log rows per retention policy.
-#[utoipa::path(post, path = "/api/v1/admin/prune", tag = "Admin", responses((status = 200, description = "Number of pruned change-log rows", body = serde_json::Value), (status = 401, description = "Unauthorized", body = ProblemDetails)))]
+#[utoipa::path(post, path = "/api/v1/admin/prune", tag = "Admin", responses((status = 200, description = "Counts of deleted change-log rows, deleted snapshots and released snapshot archives", body = serde_json::Value), (status = 401, description = "Unauthorized", body = ProblemDetails)))]
 pub async fn admin_prune(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(r) = require_scope(&state, &headers, Scope::Admin) {
         return r;

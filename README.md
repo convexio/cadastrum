@@ -4,7 +4,7 @@
 
 [Documentation](https://docs.cadastrum.dev/) · [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md)
 
-The reconciliation engine combines inventory from ten read-only connectors and custom imports into versioned snapshots. Query the catalog through the `catalog_v1` SQL views, HTTP API, embedded explorer, or read-only `/mcp` endpoint. Use the CLI to run imports or export lookup bundles from the enrichment compiler.
+The reconciliation engine combines inventory from ten read-only connectors and custom imports into versioned snapshots. Query the catalog through the `catalog_v1` SQL views, HTTP API, Explorer, or read-only `/mcp` endpoint. Use the CLI to run imports or export lookup bundles from the enrichment compiler.
 
 The repository includes a Helm chart, Grafana dashboards, and a Docker Compose end-to-end test suite.
 
@@ -26,7 +26,7 @@ Custom sources can submit imports through the HTTP API or `cadastrum push`.
 - Read-only `catalog_v1` PostgreSQL views for Grafana and SQL consumers
 - Versioned enrichment artifacts (CSV / JSON / OCI) for log and metric pipelines
 - Snapshot and topology APIs for fleet configuration and event correlation
-- Read-only explorer for entity lineage, source precedence, conflicts, and drift
+- Explorer, a read-only web UI for entity lineage, source precedence, conflicts, and drift
 - Read-only `/mcp` tools for entity and dependency queries
 
 ## License

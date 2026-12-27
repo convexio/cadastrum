@@ -96,7 +96,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Download a compiled Vector enrichment bundle. */
+        /** Download a compiled enrichment bundle in its configured format (CSV or JSON v1). */
         get: operations["get_enrichment_bundle"];
         put?: never;
         post?: never;
@@ -860,7 +860,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Number of pruned change-log rows */
+            /** @description Counts of deleted change-log rows, deleted snapshots and released snapshot archives */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -971,7 +971,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Internal store error */
+            /** @description Server error */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -1012,7 +1012,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Internal store error */
+            /** @description Server error */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -1123,7 +1123,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Internal store error */
+            /** @description Server error */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -1178,7 +1178,7 @@ export interface operations {
     get_entity_blast_radius: {
         parameters: {
             query?: {
-                /** @description Traversal depth (1..=10, default 4) */
+                /** @description Traversal depth (1 to 10, default 4) */
                 max_depth?: number;
             };
             header?: never;
@@ -1222,7 +1222,7 @@ export interface operations {
     get_entity_subgraph: {
         parameters: {
             query?: {
-                /** @description Hop depth (1..=4, default 2) */
+                /** @description Hop depth (1 to 4, default 2) */
                 depth?: number;
                 /** @description Alias for `depth`; ignored when `depth` is set */
                 max_depth?: number;
@@ -1295,7 +1295,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Internal store error */
+            /** @description Server error */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -1410,7 +1410,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Internal store error */
+            /** @description Server error */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -1453,7 +1453,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Internal store error */
+            /** @description Server error */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -1494,7 +1494,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Internal store error */
+            /** @description Server error */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -1671,7 +1671,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Internal store error */
+            /** @description Server error */
             500: {
                 headers: {
                     [name: string]: unknown;

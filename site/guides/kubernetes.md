@@ -10,7 +10,7 @@ or OpenShift.
 
 ## Security posture by default
 
-The chart enforces Restricted Pod Security Standards out of the box:
+The chart enforces Restricted Pod Security Standards by default:
 
 - `runAsNonRoot: true` with `seccompProfile.type: RuntimeDefault` (no fixed UID
   override required on OpenShift)
@@ -118,7 +118,7 @@ reads also permits tokenless requests to MCP whenever it is enabled.
 ## Run multiple replicas
 
 Set `replicaCount` to two or more for high availability. Every replica serves
-the REST API, the Explorer, enrichment downloads, `/mcp`, `/metrics`, and both
+the REST API, Explorer, enrichment downloads, `/mcp`, `/metrics`, and both
 probes. Only one replica at a time, the leader, runs scheduled imports.
 
 Replicas elect the leader with a PostgreSQL session-level advisory lock, so
