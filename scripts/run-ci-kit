@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Run a shared check from a local checkout or the same ops/ci-kit source as hk.
+set -euo pipefail
+
+interpreter=$1
+script=$2
+shift 2
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ -n ${CI_KIT_DIR:-} ]]; then
+  exec "$interpreter" "$CI_KIT_DIR/scripts/$script" "$@"
+fi
+
+common_dir="$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+for dir in "$repo_root/../../ops/ci-kit" "${common_dir:+${common_dir%/.git}/../../ops/ci-kit}"; do
+  if [[ -n $dir && -f $dir/scripts/$script ]]; then
+    exec "$interpreter" "$dir/scripts/$script" "$@"
+  fi
+done
+
+# Update the revision, SHA-256 hashes of the raw scripts and test fixture together.
+revision=d6d63a2fef5d0c7b865bf098b48b830cfc8cd87b
+case "$script" in
+  chart-check) expected=edeb6c810eb648c672770a954f7b9046c43588294978abdbaa5001b887830a50 ;;
+  check-public-hygiene.sh) expected=c54163644b9ff157ad63ad68f12a83324c1605c05301162506e628a8e75037ff ;;
+  *) echo "error: no pinned SHA-256 for $script" >&2; exit 1 ;;
+esac
+
+base=${CI_KIT_RAW_URL:-}
+if [[ -z $base ]]; then
+  source_url="$(sed -n 's|^amends "\(https://.*/ops/ci-kit\)/raw/.*/hk/rust.pkl"$|\1|p' "$repo_root/hk.pkl")"
+  base="${source_url:?set CI_KIT_DIR to an ops/ci-kit checkout}/raw/commit/$revision"
+fi
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+curl -fsSL --retry 3 --max-time 30 "${base%/}/scripts/$script" -o "$tmp"
+if [[ ! -s $tmp ]]; then
+  echo "error: downloaded $script has size 0" >&2
+  exit 1
+fi
+actual=$(sha256sum < "$tmp")
+actual=${actual%% *}
+if [[ $actual != "$expected" ]]; then
+  echo "error: $script SHA-256 mismatch: expected $expected, got $actual" >&2
+  exit 1
+fi
+"$interpreter" "$tmp" "$@"

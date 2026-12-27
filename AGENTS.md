@@ -11,6 +11,7 @@ This repository is intended to be mirrored publicly to GitHub under the Apache-2
 - Keep all code, tests, examples, SQL query templates, and documentation **100% generic and public-safe**.
 - Never commit customer-specific names, internal hostnames, proprietary database view names, LDAP DNs, pricing figures, or credentials. Use generic synthetic examples (`example.internal`, `ou=users,dc=example,dc=org`, `env="prod"`, `service="billing"`).
 - Keep all code clean-room and vendor-neutral.
+- `bash scripts/check-public-hygiene.sh` and `mise run chart` use `ops/ci-kit`. Set `CI_KIT_DIR` to a local checkout to override the sibling checkout or pinned download.
 
 ## Architectural Guardrails
 
