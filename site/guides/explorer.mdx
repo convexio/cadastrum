@@ -1,6 +1,6 @@
 ---
 title: Explorer
-description: Find an entity, trace its dependencies and compare catalog snapshots in the read-only explorer.
+description: Find an entity, trace its dependencies and compare catalog snapshots in Explorer.
 ---
 
 import ThemedImage from '@theme/ThemedImage';
@@ -8,7 +8,7 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
 
 # Explorer
 
-Use the read-only explorer to find the source of an unexpected value,
+Use Explorer, the read-only web UI, to find the source of an unexpected value,
 trace dependencies between entities and check when the value changed.
 
 ## Connect with a reader token
@@ -21,7 +21,7 @@ lists access settings.
 
 1. On **Overview**, select **Auth token** (the key icon).
 2. In the field marked **Paste reader token or leave blank**, enter the token alone.
-   The explorer adds the `Bearer` prefix.
+   Explorer adds the `Bearer` prefix.
 3. Select **Apply**. The page reloads and the button reads **Token set**.
    To remove the token from this tab's session storage, select
    **Token set** › **Clear**.
@@ -32,7 +32,7 @@ source you expect to see. A failed import can leave an older value in place.
 
 ## Find the source of an attribute
 
-1. Go to **Overview** › **Entities**. Search by name, alias, IP or ID.
+1. Open **Entities**. Search by name, alias, IP or ID.
    Narrow the results by class or **Owner group**, then select **Filter**.
    Use **Reset** to clear the filters.
 2. Select a name in the **Entity** column to open its detail page. Check
@@ -79,7 +79,7 @@ For the same neighborhood in an API client, see
 
 ## Check ownership, drift and data quality
 
-- **Overview** › **Services** lets you filter by service name, owner group,
+- Open **Services** to filter by service name, owner group,
   ITSM reference or organization. Check **Criticality** and **Hours** before
   planning a change.
 - **Drift** lists desired and actual values that differ. Filter by entity,
@@ -100,8 +100,8 @@ For the same neighborhood in an API client, see
 
 ## Compare snapshots and follow a change
 
-Open **Snapshots** to see up to 50 snapshots. With at least two, the
-explorer compares the latest pair automatically and displays the trend chart.
+Open **Snapshots** to see up to 50 snapshots. With at least two,
+Explorer compares the latest pair automatically and displays the trend chart.
 
 1. In **Snapshots** › **Snapshot Trends**, look for a jump in **Entities**,
    **Config Drifts** or **Quality Issues**. The horizontal axis shows snapshot

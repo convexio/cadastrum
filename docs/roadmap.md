@@ -5,7 +5,7 @@ Checked items are implemented in this repository. Version numbers identify miles
 ## Milestones
 
 ### `v0.1.0` — Core Engine, PostgreSQL 18 Store, API & CLI
-- [x] Rust Edition 2024 workspace, `hk/rust.pkl`, `deny.toml`, CI workflow, and public-hygiene gate.
+- [x] Workspace, CI and public-hygiene checks.
 - [x] `cadastrum-core` provides TOML configuration, canonical records, a class taxonomy, graph traversal, and deterministic reconciliation compatible with Excubio’s inventory model. Property tests cover reconciliation.
 - [x] `cadastrum-store`: PostgreSQL 18 migrations (`cadastrum` + `catalog_v1` owner-rights views + `cadastrum_reader`), zstd NDJSON import/snapshot archives, atomic delta activation, `entity_change` TTL pruning, and PG 18 integration tests.
 - [x] `cadastrum-api` serves the HTTP API with scoped bearer tokens, push ingestion, OpenAPI 3.1, and Prometheus metrics. The distroless OCI image runs as a non-root user.

@@ -1,12 +1,12 @@
 ---
 title: Connectors & Ingestion
-description: Configure cyclic pull connectors, push API ingestion, secret references, and egress host pinning.
+description: Configure scheduled pull connectors, push API ingestion, secret references, and egress host pinning.
 ---
 
 # Connectors & Ingestion
 
 Cadastrum ingests operational inventory from authoritative upstream systems
-through **cyclic pull connectors** (`[[sources]]`) and an authenticated **push
+through **scheduled pull connectors** (`[[sources]]`) and an authenticated **push
 API** (`POST /api/v1/ingest/{source}`). Every source produces a canonical
 `Import` document containing entities, aliases, edges, services, service
 aliases, entity-service mappings, and maintenance windows.

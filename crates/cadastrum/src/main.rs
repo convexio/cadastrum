@@ -24,7 +24,7 @@ enum OutputFormat {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "cadastrum", version, about = "Operational entity and enrichment catalog on PostgreSQL")]
+#[command(name = "cadastrum", version, about = "Read-only operational entity and enrichment catalog on PostgreSQL")]
 struct Cli {
     #[arg(short = 'o', long = "output", global = true, value_enum, default_value = "table")]
     output: OutputFormat,
@@ -35,7 +35,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Action {
-    /// Start the Cadastrum HTTP/HTTPS API server and cyclic source sync loop.
+    /// Start the Cadastrum HTTP/HTTPS API server and scheduled source sync loop.
     Serve {
         #[arg(short = 'c', long, env = "CADASTRUM_CONFIG")]
         config: PathBuf,
@@ -63,7 +63,7 @@ enum Action {
         #[arg(required = true)]
         inputs: Vec<String>,
     },
-    /// Run cyclic pull syncs once for configured sources and activate a new snapshot.
+    /// Run each configured pull source once and reconcile the result.
     Sync {
         #[arg(short = 'c', long, env = "CADASTRUM_CONFIG")]
         config: PathBuf,

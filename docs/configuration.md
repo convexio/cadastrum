@@ -32,7 +32,7 @@ reader_tokens = ["file:///run/secrets/reader-token"]
 | --- | --- | --- | --- |
 | `listen` | string | `"0.0.0.0:8080"` | IP address and port for the listener. |
 | `tls` | table | unset | Configure HTTPS with the table below. Omit for HTTP. |
-| `enable_ui` | boolean | `true` | Serve the embedded explorer. |
+| `enable_ui` | boolean | `true` | Serve Explorer, the embedded web UI. |
 | `enable_mcp` | boolean | `true` | Serve the read-only `/mcp` endpoint. |
 | `sync_poll_seconds` | u64 | `30` | Seconds between checks for due pull sources. The scheduler uses at least 5 seconds. With several replicas, each one also checks or claims scheduler leadership on this interval. |
 
@@ -56,7 +56,7 @@ reader_tokens = ["file:///run/secrets/reader-token"]
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `reader_tokens` | array of secrets | `[]` | Read access for the API, explorer and MCP. |
+| `reader_tokens` | array of secrets | `[]` | Read access for the API, Explorer and MCP. |
 | `ingester_tokens` | array of secrets | `[]` | Push imports to `POST /api/v1/ingest/{source}`. |
 | `admin_tokens` | array of secrets | `[]` | Read, ingest and run administrative operations. |
 | `allow_anonymous_read` | boolean | `false` | Allow read requests without a token. |

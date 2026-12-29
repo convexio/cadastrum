@@ -75,7 +75,7 @@ to an `entity_id`.
 ## Service hierarchy & inheritance
 
 Services are merged by `itsm_ref` (or case-insensitive name), checked for
-cycles (cyclic parent graphs are rejected), and inherit missing attributes such
+cycles (a parent hierarchy with a cycle is rejected), and inherit missing attributes such
 as `owner_group` and `criticality` from ancestor services.
 
 ## Desired-vs-actual drift

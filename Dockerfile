@@ -24,7 +24,7 @@ RUN cargo build --locked --release -p cadastrum \
 
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f AS runtime
 LABEL org.opencontainers.image.title="Cadastrum" \
-      org.opencontainers.image.description="Operational entity and enrichment catalog on PostgreSQL" \
+      org.opencontainers.image.description="Read-only operational entity and enrichment catalog on PostgreSQL" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/convexio/cadastrum"
 COPY --from=rust-builder /src/target/release/cadastrum /usr/local/bin/cadastrum
