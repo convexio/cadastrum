@@ -1,3 +1,4 @@
+import '@ops/docs-kit/compat';
 import type { Config } from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
 import type * as OpenApi from 'docusaurus-plugin-openapi-docs';
