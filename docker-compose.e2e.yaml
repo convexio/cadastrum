@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: docker.io/library/postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    image: docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: cadastrum-e2e-password
@@ -14,7 +14,7 @@ services:
       retries: 20
 
   openldap:
-    image: docker.io/osixia/openldap:1.5.0
+    image: docker.io/osixia/openldap:1.5.0@sha256:18742e9c449c9c1afe129d3f2f3ee15fb34cc43e5f940a20f3399728f41d7c28
     environment:
       LDAP_ORGANISATION: "Example Org"
       LDAP_DOMAIN: "example.internal"
@@ -45,7 +45,7 @@ services:
       - "127.0.0.1:18080:8080"
 
   vector:
-    image: docker.io/timberio/vector:0.46.1-alpine
+    image: docker.io/timberio/vector:0.64.0-alpine@sha256:27d3b143120b514d456d5bb0efbce544971321cbefe158c57995506fe45608c7
     profiles: ["pipeline"]
     command: ["--config", "/etc/vector/vector.yaml"]
     volumes:
@@ -56,7 +56,7 @@ services:
       - "127.0.0.1:18686:8686"
 
   grafana:
-    image: docker.io/grafana/grafana:11.6.0
+    image: docker.io/grafana/grafana:11.6.16@sha256:d67af92050b8d93b393dc741864752a69c9da1ffa39c1bb9af49ad5d9e47d2c3
     depends_on:
       postgres:
         condition: service_healthy

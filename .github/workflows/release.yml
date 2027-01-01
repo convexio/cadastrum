@@ -53,7 +53,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
         with:
-          version: v4.3.2
+          version: v4.3.3
       - name: Package and push chart to GHCR
         env:
           HELM_EXPERIMENTAL_OCI: "1"
