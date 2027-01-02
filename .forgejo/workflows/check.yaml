@@ -322,7 +322,7 @@ jobs:
     if: needs.plan.outputs.skip_check != 'true'
     runs-on: ci-kata
     container:
-      image: docker.io/nginxinc/nginx-unprivileged@sha256:01fa3e25a0cd90207e6ea2c9264a04dd290fe0dad5072da48a15ffbb0b8133b0
+      image: docker.io/nginxinc/nginx-unprivileged:alpine@sha256:ee1643aef6b99d1058aa79b74679ba3e63094a98a1144a4326def7bae77d293b
     steps:
       - name: Smoke test documentation layer
         env:
