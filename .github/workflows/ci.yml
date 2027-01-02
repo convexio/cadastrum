@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18-alpine
+        image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: cadastrum-ci-password
@@ -51,5 +51,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
         with:
-          version: v4.3.2
+          version: v4.3.3
       - run: helm lint --strict charts/cadastrum -f charts/cadastrum/ci/test-values.yaml

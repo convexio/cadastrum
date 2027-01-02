@@ -105,7 +105,7 @@ jobs:
       image: afar-unnamed-tripping-matchbook-speech-finer.hf40.de/ops/rust-ci:1.6.4@sha256:91472d72a626aec314220facd4419b1c7056ccd2d2c8bd72324064e8f7da0451
     services:
       postgres:
-        image: docker.io/library/postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+        image: docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: cadastrum-test-password
@@ -322,7 +322,7 @@ jobs:
     if: needs.plan.outputs.skip_check != 'true'
     runs-on: ci-kata
     container:
-      image: docker.io/nginxinc/nginx-unprivileged@sha256:ee1643aef6b99d1058aa79b74679ba3e63094a98a1144a4326def7bae77d293b
+      image: docker.io/nginxinc/nginx-unprivileged:alpine@sha256:ee1643aef6b99d1058aa79b74679ba3e63094a98a1144a4326def7bae77d293b
     steps:
       - name: Smoke test documentation layer
         env:
